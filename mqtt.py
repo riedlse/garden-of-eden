@@ -144,10 +144,24 @@ def _cancel_pump_safety():
             _pump_off_timer = None
 
 
+def _is_running(device, cached):
+    """True if ``device`` (light or pump) is running right now.
+
+    Reads the kernel PWM level, so changes made by cron, Home Assistant or the
+    API since the last button press count. Falls back to ``cached`` if the
+    level cannot be read.
+    """
+    try:
+        return device.get_duty_cycle() > 0
+    except Exception as exc:
+        logger.warning("Could not read the current level, using the last known state: %s", exc)
+        return cached
+
+
 # Button press callbacks
 def toggle_light():
     global light_state
-    light_state = not light_state
+    light_state = not _is_running(light, light_state)
     if light_state:
         logger.info("Toggling Light ON")
         light.set_duty_cycle(brightness)
@@ -161,7 +175,7 @@ def toggle_light():
 
 def toggle_pump():
     global pump_state
-    pump_state = not pump_state
+    pump_state = not _is_running(pump, pump_state)
     if pump_state:
         logger.info("Toggling Pump ON")
         pump.set_speed(speed)
@@ -1152,7 +1166,14 @@ def reconcile_schedule(client, now=None, wait_for_clock=True):
 
 
 def restore_actuator_state(client):
-    """Restore light/pump to their last persisted state after a restart (#3)."""
+    """Restore the light to its last persisted state after a restart (#3).
+
+    The pump is never restarted from saved state. A pump run is a bounded
+    event, not a level: if the pump is still running (a service restart in the
+    middle of a run), the run is left to finish and bounded by the safety cap;
+    if it is not (a power cut or reboot ended the run), a saved ``pump_on`` is
+    stale and is cleared, and the next scheduled watering comes from cron.
+    """
     global light_state, pump_state, brightness, speed
     saved = state_lib.load_state()
     brightness = saved.get("brightness", brightness)
@@ -1162,17 +1183,16 @@ def restore_actuator_state(client):
             light_state = True
             light.set_duty_cycle(brightness)
             client.publish(BASE_TOPIC + "/light/state", "ON")
-        if saved.get("pump_on"):
-            pump_state = True
-            pump.set_speed(speed)
-            _arm_pump_safety()
-            client.publish(BASE_TOPIC + "/pump/state", "ON")
-        elif pump.get_speed() > 0:
-            # The kernel keeps a running pump running across our restart, e.g.
-            # mid cron watering run. Leave it, but bound it with the safety cap
-            # in case whatever started it never comes back to stop it.
+        pump_state = _is_running(pump, False)
+        if pump_state:
             logger.info("Pump already running at startup; arming the safety cap")
             _arm_pump_safety()
+        elif saved.get("pump_on"):
+            logger.warning(
+                "Pump was recorded as on but is not running (power cut mid-run?); not restarting it"
+            )
+            state_lib.save_state(pump_on=False)
+        client.publish(BASE_TOPIC + "/pump/state", "ON" if pump_state else "OFF")
         logger.info("Restored actuator state: %s", saved)
     except Exception as exc:
         logger.error("Failed to restore actuator state: %s", exc)

@@ -185,7 +185,10 @@ everywhere except the UI's input limits, and the API answers 400 to a too-long `
 - Telemetry runs in six daemon threads (`while True: … sleep`), not timers: PCB temp, air temp,
   humidity (30 min each), water level (`WATER_CHECK_SECONDS`), camera images
   (`IMAGE_INTERVAL_SECONDS`, published retained), grow reminders.
-- Physical button: single press → toggle light, double → toggle pump, hold → event only. All three
+- Physical button: single press → toggle light, double → toggle pump, hold → event only. The
+  toggles flip the **real** level read from the kernel (`_is_running`), so a press after cron, HA
+  or the API changed the light does the expected thing; the cached `light_state`/`pump_state` is
+  only a fallback if the read fails. All three
   publish `{"event_type": …}` to `BASE_TOPIC/button/event` (an HA `event` entity). Gotcha:
   `hold_time` (2 s) is longer than the double-press window (1 s), so a long press also fires the
   single-press light toggle first.
@@ -199,9 +202,10 @@ everywhere except the UI's input limits, and the API answers 400 to a too-long `
   deliberately leaves the light alone (the kernel keeps the PWM running after the process exits).
   State is persisted by the REST routes and the button toggles via `app.lib.state`; the MQTT
   command handlers currently do **not** persist, and `water/low/cm/set` only mutates a module
-  global (lost on restart). Pump state is restored too: `/pump/on` and `/pump/run` save
-  `pump_on: true` and the API's auto-off timer saves `false`, so a power cut mid-run leaves `true`
-  behind and the next `mqtt.service` start runs the pump for a full cap period.
+  global (lost on restart). The pump is never restarted from
+  saved state: `restore_actuator_state` reads the real pump level, arms the safety cap if a run is
+  still going (a service restart mid-run), and otherwise clears a stale `pump_on: true` (a power
+  cut mid-run, which `/pump/on` and `/pump/run` leave behind) and lets cron do the next watering.
 - **Driver construction never touches an output.** `Light` and `Pump` are kernel PWM channels:
   constructing one only sets the frequency, and only if it differs, so service restarts and CLI
   runs leave the light and a running pump exactly as they were, and `get_duty_cycle()` reads what
