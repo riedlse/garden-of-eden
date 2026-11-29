@@ -32,17 +32,14 @@ from config import (
     BASE_TOPIC,
     BROKER,
     BUTTON_PIN,
-    CAMERA_RESOLUTION,
     IDENTIFIER,
     IMAGE_INTERVAL_SECONDS,
     KEEP_ALIVE_INTERVAL,
-    LOWER_CAMERA_DEVICE,
     LOWER_IMAGE_PATH,
     MAX_PUMP_RUN_SECONDS,
     MODEL,
     PASSWORD,
     PORT,
-    UPPER_CAMERA_DEVICE,
     UPPER_IMAGE_PATH,
     USERNAME,
     VERSION,
@@ -1013,74 +1010,30 @@ def publish_water_level(client):
 
 
 def publish_images(client):
+    cameras = (
+        ("upper", camera_mod.capture_upper, UPPER_IMAGE_PATH),
+        ("lower", camera_mod.capture_lower, LOWER_IMAGE_PATH),
+    )
     while True:
-        try:
-            # Capture upper camera image
-            subprocess.check_call(
-                [
-                    "fswebcam",
-                    "-d",
-                    UPPER_CAMERA_DEVICE,
-                    "-r",
-                    CAMERA_RESOLUTION,
-                    "-S",
-                    "2",
-                    "-F",
-                    "2",
-                    "--no-banner",
-                    UPPER_IMAGE_PATH,
-                ]
-            )
-            logger.info(f"Captured image from upper camera ({UPPER_CAMERA_DEVICE})")
-
-            # Capture lower camera image
-            subprocess.check_call(
-                [
-                    "fswebcam",
-                    "-d",
-                    LOWER_CAMERA_DEVICE,
-                    "-r",
-                    CAMERA_RESOLUTION,
-                    "-S",
-                    "2",
-                    "-F",
-                    "2",
-                    "--no-banner",
-                    LOWER_IMAGE_PATH,
-                ]
-            )
-            logger.info(f"Captured image from lower camera ({LOWER_CAMERA_DEVICE})")
-
-            # Archive timestamped frames for timelapse assembly.
-            camera_mod.archive_frame(UPPER_IMAGE_PATH, "upper")
-            camera_mod.archive_frame(LOWER_IMAGE_PATH, "lower")
-
-            # Publish upper camera image
-            with open(UPPER_IMAGE_PATH, "rb") as f:
-                upper_cam_jpeg_data = f.read()  # Read as raw binary
-                client.publish(
-                    BASE_TOPIC + "/image/upper_camera",
-                    payload=upper_cam_jpeg_data,
-                    qos=0,
-                    retain=True,
-                )
-                logger.info("Published image to /image/upper_camera")
-
-            # Publish lower camera image
-            with open(LOWER_IMAGE_PATH, "rb") as f:
-                lower_cam_jpeg_data = f.read()  # Read as raw binary
-                client.publish(
-                    BASE_TOPIC + "/image/lower_camera",
-                    payload=lower_cam_jpeg_data,
-                    qos=0,
-                    retain=True,
-                )
-                logger.info("Published image to /image/lower_camera")
-
-        except subprocess.CalledProcessError as e:
-            logger.error(f"Camera capture failed: {e}")
-        except Exception:
-            logger.exception("Unexpected error during image capture/publish")
+        # Each camera on its own, so one unplugged camera doesn't stop the other.
+        for name, capture, path in cameras:
+            try:
+                capture()
+                logger.info(f"Captured image from {name} camera")
+                # Archive a timestamped frame for timelapse assembly.
+                camera_mod.archive_frame(path, name)
+                with open(path, "rb") as f:
+                    client.publish(
+                        BASE_TOPIC + f"/image/{name}_camera",
+                        payload=f.read(),
+                        qos=0,
+                        retain=True,
+                    )
+                logger.info(f"Published image to /image/{name}_camera")
+            except (subprocess.CalledProcessError, camera_mod.CaptureError) as e:
+                logger.error(f"Camera capture failed ({name}): {e}")
+            except Exception:
+                logger.exception(f"Unexpected error during {name} image capture/publish")
 
         sleep(IMAGE_INTERVAL_SECONDS)
 
