@@ -11,6 +11,13 @@
 # -o exit with first piped failure
 set -euo pipefail
 
+# With no terminal (cron, systemd) send all output to the system log as
+# "garden-water". Cron otherwise mails every run's output to the local mailbox.
+# Read it with: journalctl -t garden-water
+if [[ ! -t 1 ]] && command -v logger >/dev/null 2>&1; then
+    exec > >(logger -t garden-water) 2>&1
+fi
+
 # Constants
 readonly TIME_DEFAULT=300    # 5 minutes in seconds
 readonly TIME_MIN=1          # 1 second
