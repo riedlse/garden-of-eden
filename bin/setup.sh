@@ -101,7 +101,15 @@ function install_packages {
     show_spinner
     wait $!
     log_info "Installing packages"
-    sudo apt install -y i2c-tools fswebcam ffmpeg python3 python3-pip python3-venv mosquitto mosquitto-clients openssh-server avahi-daemon >> "$LOG_FILE" 2>&1 &
+    local packages="i2c-tools fswebcam ffmpeg python3 python3-pip python3-venv mosquitto mosquitto-clients openssh-server avahi-daemon"
+    # 32-bit Raspberry Pi OS gets a prebuilt lgpio wheel from piwheels. PyPI has no
+    # aarch64 wheel for the OS's Python 3.13, so on 64-bit pip builds lgpio from
+    # source, which needs SWIG, a compiler and liblgpio (Raspberry Pi archive).
+    if [ "$(uname -m)" = "aarch64" ]; then
+        packages="$packages build-essential python3-dev swig liblgpio-dev"
+    fi
+    # shellcheck disable=SC2086 # word splitting of the package list is intended
+    sudo apt install -y $packages >> "$LOG_FILE" 2>&1 &
     show_spinner
     wait $!
     if [ $? -ne 0 ]; then
@@ -525,6 +533,7 @@ function print_plan {
 === Garden of Eden setup — planned system changes (sudo) ===
   1. apt install: i2c-tools fswebcam ffmpeg python3(-pip,-venv)
      mosquitto(-clients) openssh-server avahi-daemon
+     (64-bit only: build-essential python3-dev swig liblgpio-dev, to build lgpio)
   2. Create Python venv in $INSTALL_DIR/venv and pip install requirements
   3. Enable I2C: edit $cfg, /etc/modules, and raspi-config   [backups: *.garden.bak]
      Kernel PWM for light + pump: dtoverlay=pwm and pwm-gpio in $cfg,

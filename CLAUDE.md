@@ -272,7 +272,10 @@ and the schedule validation. The built-in web UI is a superset of the app.
   Pi Zero W on Raspberry Pi OS Lite **Trixie** 32-bit
   (Python 3.13) installs and runs cleanly, and every compiled pin, `lgpio` 0.2.2.0 included, has a
   cp313 armv6l wheel on piwheels. (Under pigpio the daemon came from the Raspbian repo only;
-  64-bit Trixie ships pigpio's client libraries but no `pigpiod`, one reason for the move.) On
+  64-bit Trixie ships pigpio's client libraries but no `pigpiod`, one reason for the move.)
+  On 64-bit there is no lgpio wheel for Python 3.13 (PyPI stops at cp312, piwheels builds no
+  aarch64), so pip builds it from source; `install_packages` adds `build-essential python3-dev
+  swig liblgpio-dev` on aarch64 for that. A 64-bit install has not been tried yet. On
   that image `sudo` prompts for a password, so `setup.sh` can stall on a prompt after the long
   pip stage.
 - `app/integrations/` (Alexa, ThingsBoard) are documented no-op scaffolds behind `*_ENABLED` flags.
