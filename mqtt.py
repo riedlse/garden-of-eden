@@ -16,7 +16,7 @@ from gpiozero import Button  # Import gpiozero Button
 
 from app.lib import grow as grow_lib
 from app.lib import state as state_lib
-from app.lib.hardware import detect_model, get_pin_factory
+from app.lib.hardware import detect_model
 from app.lib.logging_config import configure_logging
 from app.lib.water import is_water_low
 from app.sensors.camera import camera as camera_mod
@@ -76,9 +76,8 @@ class MqttLogHandler(logging.Handler):
 
 
 # Reuse the singleton drivers the route modules already created at import time.
-# Importing `app` instantiates pump/light/distance on their GPIO pins; creating a
-# second copy of each here raised GPIOPinInUse and crash-looped the service.
-pin_factory = get_pin_factory()
+# The light and pump are kernel PWM channels any process may share, and the
+# distance sensor claims its pins only while measuring.
 
 pump = pump_control
 light = light_control
@@ -95,9 +94,7 @@ publish_frequency = sec_per_min * min_per_hr / 2
 
 # Button GPIO setup using gpiozero
 button_pin = BUTTON_PIN
-button = Button(
-    button_pin, pin_factory=pin_factory, bounce_time=0.2, hold_time=2
-)  # hold_time = 2 seconds for long press detection
+button = Button(button_pin, bounce_time=0.2, hold_time=2)  # hold_time = 2 s for a long press
 
 # Variables to track the state of the light and pump
 light_state = False
@@ -1170,6 +1167,12 @@ def restore_actuator_state(client):
             pump.set_speed(speed)
             _arm_pump_safety()
             client.publish(BASE_TOPIC + "/pump/state", "ON")
+        elif pump.get_speed() > 0:
+            # The kernel keeps a running pump running across our restart, e.g.
+            # mid cron watering run. Leave it, but bound it with the safety cap
+            # in case whatever started it never comes back to stop it.
+            logger.info("Pump already running at startup; arming the safety cap")
+            _arm_pump_safety()
         logger.info("Restored actuator state: %s", saved)
     except Exception as exc:
         logger.error("Failed to restore actuator state: %s", exc)
@@ -1200,9 +1203,9 @@ def publish_grow_reminders(client):
 def graceful_shutdown(signum, frame):
     """Turn the pump off and release it cleanly on SIGTERM/SIGINT (#3).
 
-    The light is deliberately left alone: pigpiod keeps its PWM running after
-    this process exits, so a service stop or restart no longer plunges the
-    garden into darkness. Closing it here would write the pin low.
+    The light is deliberately left alone: the kernel keeps its PWM running
+    after this process exits, so a service stop or restart does not plunge
+    the garden into darkness.
     """
     logger.info("Received signal %s; shutting down gracefully", signum)
     try:

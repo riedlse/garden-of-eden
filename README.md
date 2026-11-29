@@ -40,8 +40,8 @@ A set of changes closing out the open milestones:
   [`docs/homeassistant/`](docs/homeassistant/lovelace-example.yaml).
 - **Grow-cycle reminders** — thinning, root-check, harvest, and nutrient
   notifications via MQTT/REST.
-- **Resilience** — shared pigpio connection, sensor auto-reprobe, power-loss
-  state recovery, graceful shutdown.
+- **Resilience** — kernel-owned PWM shared by every process, sensor auto-reprobe,
+  power-loss state recovery, graceful shutdown.
 - **Ops** — Docker/compose, CI (lint + tests), automated changelog, hardened
   setup with OS checks and camera udev rules.
 - **Config** — all pins/addresses/thresholds live in `config.py` / `.env`.
@@ -69,7 +69,7 @@ See [`docs/design.md`](docs/design.md) for architecture, and
 
 ```bash
 cp .env-dist .env          # edit MQTT + identity
-sudo pigpiod -p 8888       # pigpiod on the Pi host
+# config.txt needs the PWM overlays from bin/setup.sh (and a reboot)
 docker compose up -d       # api (:5000) + mqtt + optional broker
 ```
 
@@ -153,17 +153,17 @@ cp .env-dist .env
 nano .env
 ```
 
-Install dependencies, and run services pigpiod, mqtt.service
+Install dependencies, load the PWM overlays, and run mqtt.service and garden-api.service
 
 ```
 ./bin/setup.sh`
 ```
 
-Ensure the pigpiod daemon is running
+Reboot once (the PWM overlays and I2C load at boot), then check the services
 
 ```
-sudo systemctl status pigpiod
-sudo systemctl status mqtt.service
+ls /sys/class/pwm          # pwmchip0 (light) and pwmchip1 (pump)
+sudo systemctl status mqtt.service garden-api.service
 ```
 
 ## Usage
@@ -241,12 +241,11 @@ Check the configuration works:
 `sudo journalctl -xeu mosquitto.service`
 
 
-If you havent already, run `./bin/setup.sh`, this will install all OS dependencies, install the python libs, and run services pigpiod, mqtt.service
+If you havent already, run `./bin/setup.sh`, this will install all OS dependencies, install the python libs, and run mqtt.service
 
-Ensure the pigpiod, mqtt, and broker daemon is running
+Ensure the mqtt service and the broker are running
 
 ```
-sudo systemctl status pigpiod
 sudo systemctl status mqtt.service
 sudo systemctl status mosquitto
 ```
@@ -313,7 +312,7 @@ python -m venv .venv-dev
 .venv-dev/bin/pip install -r requirements-dev.txt
 ```
 
-That's the pure-Python dev set. The Pi deps in `requirements.txt` (gpiozero, pigpio, the Adafruit libs) are not needed and won't install cleanly on a laptop anyway.
+That's the pure-Python dev set. The Pi deps in `requirements.txt` (gpiozero, lgpio, the Adafruit libs) are not needed and won't install cleanly on a laptop anyway.
 
 #### Run the checks
 
@@ -327,7 +326,7 @@ CI runs exactly these three on every PR. The `-t . -s tests` part matters: `test
 
 #### How the fake hardware works
 
-`tests/_hwstub.py` drops stand-ins for `board`, `busio`, `gpiozero`, `pigpio`, `smbus` and the `adafruit_*` modules into `sys.modules`, but only if the real ones aren't installed. On a Pi the real libraries win, so the same tests run against hardware. The stubs are deliberately dumb; a test that needs a specific reading patches the driver method it cares about.
+`tests/_hwstub.py` drops stand-ins for `board`, `busio`, `gpiozero`, `smbus` and the `adafruit_*` modules into `sys.modules`, but only if the real ones aren't installed, and `tests/__init__.py` points the PWM drivers at a fake `/sys/class/pwm` tree. On a Pi the real libraries win, so the same tests run against hardware. The stubs are deliberately dumb; a test that needs a specific reading patches the driver method it cares about.
 
 #### Where things go
 
@@ -563,7 +562,7 @@ Reading sensor values  with inherently long delays and responding to the REST AP
 
 ### GPIO
 
-Using `gpiozero` to leverage `pigpio` daemon which is hardware driven and more efficient.This ensures better accuracy of the distance sensor and is less cpu intensive when using PWMs.
+The light and pump use the Linux kernel's PWM drivers through sysfs (`app/lib/pwm.py`): hardware PWM for the light on GPIO 18 and the `pwm-gpio` driver for the pump on GPIO 24, loaded as overlays by `bin/setup.sh`. The kernel keeps the waveform steady and shared between the API, the MQTT service and cron, with no daemon. The button and distance sensor use `gpiozero` with its default `lgpio` backend. See [`docs/design.md`](docs/design.md).
 
 ## Folder Structure
 

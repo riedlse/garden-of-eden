@@ -1,56 +1,34 @@
 import argparse
 
-import pigpio
-from gpiozero import PWMLED
-from gpiozero.pins.pigpio import PiGPIOFactory
-
 import config
-
-
-class GPIOController:
-    def __init__(self, pin, pin_factory=None):
-        self.pin = pin
-        self.pin_factory = pin_factory
-        if config.PIGPIO_HOST:
-            self.pi = pigpio.pi(config.PIGPIO_HOST, config.PIGPIO_PORT)
-        else:
-            self.pi = pigpio.pi()
-
-        if not self.pi.connected:
-            raise RuntimeError(
-                "Failed to connect to pigpiod daemon. Ensure it's running and accessible."
-            )
-
-    def set_frequency(self, frequency):
-        if self.pi:
-            self.pi.set_PWM_frequency(self.pin, frequency)
-        else:
-            raise RuntimeError("pigpio.pi client is not initialized.")
+from app.lib import pwm as pwm_lib
 
 
 class Pump:
-    def __init__(self, pin=config.PUMP_PIN, frequency=config.PUMP_FREQUENCY, pin_factory=None):
-        # pigpiod is running on port 8888
-        # Note: for docker: PiGPIOFactory(host='pigpiod', port=8888)
-        self.pin = pin
-        self.pin_factory = pin_factory if pin_factory else PiGPIOFactory()
-        self.pump = PWMLED(self.pin, pin_factory=self.pin_factory)
-        self.gpio = GPIOController(pin, self.pin_factory)
+    """The water pump, on the kernel's pwm-gpio channel (see ``app/lib/pwm.py``).
+
+    Constructing a ``Pump`` leaves a running pump running: a cron watering run
+    survives a service restart and still ends with its own ``--off``.
+    """
+
+    def __init__(self, pin=config.PUMP_PIN, frequency=config.PUMP_FREQUENCY, pwm=None):
+        self.pin = pin  # informational: the pin is chosen by the overlay in config.txt
+        self.pwm = pwm if pwm is not None else pwm_lib.output("pump")
         self.set_frequency(frequency)
 
     def on(self):
         """
-        Turn pump on. Default to 30 percent duty.
+        Turn pump on at 100 % duty.
         """
         print("Turning pump on")
-        self.pump.value = 1
+        self.pwm.set_fraction(1)
 
     def off(self):
         """
         Turn pump off.
         """
         print("Turning pump off")
-        self.pump.value = 0
+        self.pwm.set_fraction(0)
 
     def set_speed(self, speed_percentage):
         """
@@ -75,7 +53,7 @@ class Pump:
         Change driving frequency.
         """
         print(f"Setting pump frequency to {frequency}")
-        self.gpio.set_frequency(frequency)
+        self.pwm.set_frequency(frequency)
 
     def set_duty_cycle(self, duty_cycle_percentage):
         """
@@ -85,12 +63,10 @@ class Pump:
         - duty_cycle_percentage (int): A value between 0 (off) and 100 (full brightness).
         """
         if 0 <= duty_cycle_percentage <= 100:
-            # gpiozero's PWMLED uses a 0-1 scale for duty cycle
-            duty = duty_cycle_percentage / 100.0
             print(f"Setting pump duty_cycle to {duty_cycle_percentage}%")
-            self.pump.value = duty
+            self.pwm.set_fraction(duty_cycle_percentage / 100.0)
         else:
-            raise ValueError("Speed must be between 0 and 1")
+            raise ValueError("Speed must be between 0 and 100")
 
     def get_duty_cycle(self):
         """
@@ -99,14 +75,12 @@ class Pump:
         Returns:
         - float: The current duty cycle percentage.
         """
-        duty_cycle_percentage = self.pump.value * 100
+        duty_cycle_percentage = round(self.pwm.fraction() * 100, 2)
         print(f"Pump duty_cycle is {duty_cycle_percentage}%")
         return duty_cycle_percentage
 
     def close(self):
-        self.pump.close()
-        if getattr(self.gpio, "pi", None):
-            self.gpio.pi.stop()
+        """Nothing to release; call ``off()`` first to stop the pump."""
 
 
 if __name__ == "__main__":
@@ -114,20 +88,10 @@ if __name__ == "__main__":
     parser.add_argument("--on", action="store_true", help="Turn the pump on.")
     parser.add_argument("--off", action="store_true", help="Turn the pump off.")
     parser.add_argument("--speed", type=int, default=None, help="Set the pump speed (0-100).")
-    parser.add_argument(
-        "--factory-host", type=str, default=None, help="GPIO factory host for remote access."
-    )
-    parser.add_argument(
-        "--factory-port", type=int, default=None, help="GPIO factory port for remote access."
-    )
 
     args = parser.parse_args()
 
-    pin_factory = None
-    if args.factory_host and args.factory_port:
-        pin_factory = PiGPIOFactory(host=args.factory_host, port=args.factory_port)
-
-    pump = Pump(pin_factory=pin_factory)  # pins/frequency from config
+    pump = Pump()  # chip/frequency from config
 
     if args.on:
         pump.on()

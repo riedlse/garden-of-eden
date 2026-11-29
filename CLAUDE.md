@@ -32,8 +32,10 @@ still clones the `HeatherFlux` fork URL. `docs/design.md` has the architecture r
 ### Off-Pi (dev laptop, CI)
 
 The hardware libraries do not install off-Pi. `tests/_hwstub.py` (run by `tests/__init__.py`)
-injects fake `board`/`busio`/`gpiozero`/`adafruit_*`/`pigpio`/`smbus`/`ina219` modules into
+injects fake `board`/`busio`/`gpiozero`/`adafruit_*`/`smbus`/`ina219` modules into
 `sys.modules` — only when the real ones are absent — so the full suite runs on any machine.
+`tests/__init__.py` also points `PWM_SYSFS_ROOT` at a temporary fake `/sys/class/pwm` tree
+(`app.lib.pwm.create_fake_tree`), always, so no test can drive a real light or pump even on a Pi.
 
 ```bash
 python -m venv .venv-dev && .venv-dev/bin/pip install -r requirements-dev.txt
@@ -117,9 +119,11 @@ The README's endpoint table is incomplete — `grep -rn '\.route(' app/` is the 
 (e.g. `POST /pump/run`, `/camera/timelapse/<cam>`, `/pods`).
 
 ### Shared helpers (`app/lib/`)
-- `hardware.py` — `get_pin_factory()` returns the **one** process-wide `PiGPIOFactory` (honors
-  `PIGPIO_HOST`/`PIGPIO_PORT`; returns `None` off-Pi). `detect_model()` infers the Gardyn model
-  from I2C presence / `SENSOR_TYPE`, short-circuited by `GARDYN_MODEL`.
+- `pwm.py` — `SysfsPWM`, one kernel PWM channel as a 0..1 fraction, and `output("light"|"pump")`,
+  which picks the chip (`LIGHT_PWM_CHIP`/`PUMP_PWM_CHIP`, else auto-detected by driver: the
+  hardware block for the light, `pwm-gpio` for the pump). See "Kernel PWM" under Hardware notes.
+- `hardware.py` — I2C probing and `detect_model()`, which infers the Gardyn model from I2C
+  presence / `SENSOR_TYPE`, short-circuited by `GARDYN_MODEL`. It no longer builds a pin factory.
 - `lib.py` — `check_sensor_guard(sensor, name)`: 400 if the driver is `None`, 400 on
   `ValueError` (validation), pass-through for Flask `HTTPException`, **503** for anything else
   (hardware unavailable). `parse_level()` validates 0–100 request bodies.
@@ -192,34 +196,32 @@ everywhere except the UI's input limits, and the API answers 400 to a too-long `
   and boots with a stale clock), then sets the light to `sched_lib.reconcile_light()`, publishes
   the light topics and saves state: the schedule wins over persisted state when it has an opinion
   and does nothing when it has none. `graceful_shutdown` turns the pump off on SIGTERM/SIGINT and
-  deliberately leaves the light alone (pigpiod keeps the PWM running after the process exits).
+  deliberately leaves the light alone (the kernel keeps the PWM running after the process exits).
   State is persisted by the REST routes and the button toggles via `app.lib.state`; the MQTT
   command handlers currently do **not** persist, and `water/low/cm/set` only mutates a module
   global (lost on restart). Pump state is restored too: `/pump/on` and `/pump/run` save
   `pump_on: true` and the API's auto-off timer saves `false`, so a power cut mid-run leaves `true`
   behind and the next `mqtt.service` start runs the pump for a full cap period.
-- **Constructing a driver zeroes its pin, and a dead broker makes that constant.** Starting
-  gpiozero PWM writes the pin LOW and sets duty 0 (verified by simulation against a fake pigpio),
-  and it happens at import in every start of `mqtt.service` and `garden-api.service`. `Light`
-  now reads the duty pigpiod is already running (`get_PWM_dutycycle` / `get_PWM_range`) before
-  gpiozero takes the pin and re-applies it ("Preserving light duty_cycle of N% across restart"),
-  so service restarts leave the grow light alone — verified on hardware 2026-11-05. `Pump` has no
-  such guard: a restart during a cron `water` run stops the pump early (harmless; the `--off`
-  still runs). `mqtt.py` still uses a blocking `client.connect()`, so an unreachable broker kills
-  the process and systemd (`Restart=always`, `RestartSec=5`, no start limit) relaunches it
-  forever; the `Light` guard means that no longer darkens the garden, but it still zeroes the pump
-  pin and burns CPU every few seconds. Keep `MQTT_BROKER=localhost` (the Pi's own mosquitto)
-  until this is fixed; reach Home Assistant through a mosquitto bridge or a password-protected
-  LAN listener on the Pi's broker instead. Cron-driven changes are never persisted, which is why
-  the light is reconciled from the schedule rather than from `~/.garden_state.json`. Upstream's
-  open branch `fix/light-state-button` carries an equivalent `Light` guard plus button/MQTT state
-  fixes; expect a conflict in `light.py` when it lands.
-- **Two processes own the same sensors.** `garden-api` and `mqtt.service` each construct their own
-  `DistanceSensor` on GPIO 26/19 (and `Light`/`Pump`). Observed on hardware (2026-10-28): the API
-  process's `distance` froze at one value for a week (gpiozero's smoothed background queue stopped
-  updating) while `mqtt.py`'s readings stayed live, so the web UI's water level was stale and
-  the HA/MQTT value was right. Restarting `garden-api.service` clears it. The real fix is one
-  owner per sensor with the API reading published state.
+- **Driver construction never touches an output.** `Light` and `Pump` are kernel PWM channels:
+  constructing one only sets the frequency, and only if it differs, so service restarts and CLI
+  runs leave the light and a running pump exactly as they were, and `get_duty_cycle()` reads what
+  the pin is really doing in every process. A running pump therefore also survives a crash of
+  whatever started it, so `restore_actuator_state` arms the MQTT safety cap when it finds the
+  pump already running at startup. `mqtt.py` still uses a blocking `client.connect()`, so an
+  unreachable broker kills the process and systemd (`Restart=always`, `RestartSec=5`, no start
+  limit) relaunches it forever, burning CPU and turning the pump off on every exit via
+  `graceful_shutdown`. Keep `MQTT_BROKER=localhost` (the Pi's own mosquitto) until this is fixed;
+  reach Home Assistant through a mosquitto bridge or a password-protected LAN listener on the
+  Pi's broker instead. Cron-driven changes are never persisted, which is why the light is
+  reconciled from the schedule rather than from `~/.garden_state.json`. Upstream still runs on
+  pigpio; its open branch `fix/light-state-button` patches the pigpio `Light` and will conflict
+  with this fork's `light.py`.
+- **The distance sensor is shared by claiming it per measurement.** With lgpio a GPIO line
+  belongs to one process at a time, so `Distance` opens a gpiozero `DistanceSensor` for each
+  `measure_once()`/`measure()` and closes it afterwards, retrying a few times when the other
+  process holds the lines. This also ended the frozen readings seen on 2026-10-28, when the API
+  process's long-lived sensor queue stuck at one value for a week. The button lives only in
+  `mqtt.py`; running `distance.py` by hand while the services run can briefly collide (it retries).
 - Tests drive it offline: `tests/test_mqtt_control.py` and `tests/test_discovery.py` import
   `mqtt` under the stubs and call `on_message` / `send_discovery_messages` with a fake client.
 
@@ -239,9 +241,11 @@ and the schedule validation. The built-in web UI is a superset of the app.
 
 ## Deployment & packaging
 
-- `bin/setup.sh` — one-shot Pi installer with `--dry-run`. Installs apt deps (pigpio, i2c-tools,
-  fswebcam, ffmpeg, mosquitto, avahi, openssh), creates `venv/`, enables I2C, auto-detects
-  `SENSOR_TYPE` (writes it to `.env`), enables SSH and mDNS (`GARDEN_HOSTNAME`, default `gardyn`),
+- `bin/setup.sh` — one-shot Pi installer with `--dry-run`. Installs apt deps (i2c-tools,
+  fswebcam, ffmpeg, mosquitto, avahi, openssh), creates `venv/`, enables I2C, adds the kernel PWM
+  overlays to `config.txt` (`setup_pwm_overlays`: a managed block with `dtoverlay=pwm,pin=18,func=2`
+  and `dtoverlay=pwm-gpio,gpio=24`, `dtparam=audio=off`, and disables an old `pigpiod`),
+  auto-detects `SENSOR_TYPE` (writes it to `.env`), enables SSH and mDNS (`GARDEN_HOSTNAME`, default `gardyn`),
   symlinks `light`/`water`/`garden-update`, installs camera udev rules, and installs systemd units:
   `mqtt.service`, `garden-api.service` (waitress), and `garden-autoupdate.timer` (~03:30 nightly
   `bin/autoupdate.sh`, with a sudoers rule limited to restarting the two services — also the
@@ -257,28 +261,35 @@ and the schedule validation. The built-in web UI is a superset of the app.
   machine-specific paths, so a deployed Pi has a permanently dirty working tree there; keep that in
   mind if `garden-update`'s `git pull --ff-only` fails.
 - `Dockerfile` (`python:3.11-slim` + fswebcam + tini) and `docker-compose.yml` run `api`, `mqtt`,
-  and an optional mosquitto `broker`; containers reach the host's `pigpiod` via
-  `PIGPIO_HOST=host.docker.internal`, so no privileged GPIO access is needed.
+  and an optional mosquitto `broker`; the hardware services run `privileged` so they can write the
+  host's `/sys/class/pwm` and open `/dev/gpiochip0`. The container path has not been run on a Pi
+  since the move off pigpio.
 - `requirements.txt` is the pinned Pi/runtime set (versions chosen for ARM wheels — be cautious
-  bumping); `requirements-dev.txt` is pure-Python for CI. **`waitress` is missing from it** since
-  the roll-forward while `setup.sh` still writes `ExecStart=…/waitress-serve` into
-  `garden-api.service`, so a fresh install from `main` gets an API service that cannot start until
-  `venv/bin/pip install waitress` is run (upstream's `fix/api-waitress-dependency` branch restores
-  the pin; units installed earlier still have it). Tooling targets Python 3.9+ (`pyproject`, CI
+  bumping); `requirements-dev.txt` is pure-Python for CI. Upstream's roll-forward dropped
+  `waitress` while `setup.sh` still serves the API with `waitress-serve`; this fork pins it again
+  (`waitress==3.0.0`, as upstream's `fix/api-waitress-dependency` branch does). Tooling targets Python 3.9+ (`pyproject`, CI
   matrix 3.9/3.11; `logging.basicConfig(force=True)` needs ≥3.8). Verified on hardware 2026-09: a
   Pi Zero W on Raspberry Pi OS Lite **Trixie** 32-bit
-  (Python 3.13) installs and runs cleanly — `pigpio` 1.78 comes from the Raspbian repo (Raspberry
-  Pi's own trixie archive dropped it) and every compiled pin has a cp313 wheel on piwheels. On
+  (Python 3.13) installs and runs cleanly, and every compiled pin, `lgpio` 0.2.2.0 included, has a
+  cp313 armv6l wheel on piwheels. (Under pigpio the daemon came from the Raspbian repo only;
+  64-bit Trixie ships pigpio's client libraries but no `pigpiod`, one reason for the move.) On
   that image `sudo` prompts for a password, so `setup.sh` can stall on a prompt after the long
   pip stage.
 - `app/integrations/` (Alexa, ThingsBoard) are documented no-op scaffolds behind `*_ENABLED` flags.
-- `app/sensors/pcb_temp/over_temp_monitor.py` is a standalone demo script (own `PiGPIOFactory`,
-  blocking loop) that nothing imports or installs; don't run it alongside the services.
+- `app/sensors/pcb_temp/over_temp_monitor.py` is a standalone demo script (own `Button` on
+  GPIO 25, blocking loop) that nothing imports or installs; don't run it alongside the services.
 
 ## Hardware notes that affect code
 
-- Requires the **pigpiod** daemon (hardware-timed PWM: light 8 kHz on GPIO 18, pump 50 Hz on
-  GPIO 24). Drivers use the shared `PiGPIOFactory`, never the default gpiozero factory.
+- **Kernel PWM, no daemon.** Light: the SoC's hardware PWM channel 0 on GPIO 18 at 8 kHz
+  (`dtoverlay=pwm,pin=18,func=2`; the only hardware-PWM pin the board uses, and analogue audio
+  must be off because it shares the block). Pump: the `pwm-gpio` kernel driver on GPIO 24 at
+  50 Hz. Both appear under `/sys/class/pwm` only after the overlays are in `config.txt` and the Pi
+  has rebooted; until then the drivers raise `PWMUnavailable` and the routes answer 400. Raspberry
+  Pi OS's udev rule (`99-com.rules`) gives the `gpio` group write access after export; `SysfsPWM`
+  waits up to 2 s for that. The button and distance sensor use gpiozero's default factory, lgpio.
+  The overlays and the 6.18 kernel (`pwm-gpio.ko`, `pwm-bcm2835.ko`) were confirmed present on the
+  Zero W image on 2026-11-29; the outputs had not yet been driven on hardware.
 - Pins (BCM, from `config.py`): distance echo 19 / trigger 26, button 13, over-temp alert 25.
   The README hardware section has drifted from `config.py` in places; config is what runs.
 - I2C addresses: PCT2075 `0x48` (PCB temp), INA219 `0x40` (pump power), DHT20 `0x38`,

@@ -101,7 +101,7 @@ function install_packages {
     show_spinner
     wait $!
     log_info "Installing packages"
-    sudo apt install -y i2c-tools fswebcam ffmpeg pigpio python3 python3-pip python3-venv mosquitto mosquitto-clients openssh-server avahi-daemon >> "$LOG_FILE" 2>&1 &
+    sudo apt install -y i2c-tools fswebcam ffmpeg python3 python3-pip python3-venv mosquitto mosquitto-clients openssh-server avahi-daemon >> "$LOG_FILE" 2>&1 &
     show_spinner
     wait $!
     if [ $? -ne 0 ]; then
@@ -281,15 +281,15 @@ function create_bash_script_symlinks() {
     sudo ln -fs "${INSTALL_DIR}/bin/update.sh" "/usr/local/bin/garden-update"
 }
 
-# Warn early if we're not on a supported Raspberry Pi OS. pigpio and the GPIO
-# wheels assume a Pi; on other platforms they may need to be built manually.
+# Warn early if we're not on a supported Raspberry Pi OS. The kernel PWM
+# overlays and the GPIO wheels assume a Pi.
 function check_os_compatibility {
     log_info "Checking OS compatibility"
 
     if [ -f /proc/device-tree/model ] && grep -qi "raspberry pi" /proc/device-tree/model; then
         log_pass "Detected $(tr -d '\0' < /proc/device-tree/model)"
     else
-        log_error "Not running on a Raspberry Pi. pigpio/GPIO libraries may need to be built manually and hardware features will not work."
+        log_error "Not running on a Raspberry Pi. GPIO libraries may need to be built manually and hardware features will not work."
     fi
 
     if [ -f /etc/os-release ]; then
@@ -349,11 +349,43 @@ function install_udev_rules {
     fi
 }
 
-# Ensure pigpio daemon runs after system reboots
-function enable_pigpiod_service {
-    sudo systemctl enable pigpiod
-    sudo systemctl start pigpiod
-    log_info "pigpiod has been started and enabled on boot."
+# The light and pump run on kernel PWM (app/lib/pwm.py): the hardware PWM block
+# on the light pin and the pwm-gpio driver on the pump pin. Both are device-tree
+# overlays in config.txt and take effect after a reboot. Analogue audio shares
+# the PWM block, and nothing on a Gardyn uses it, so it is switched off.
+function setup_pwm_overlays {
+    local config_file light_pin pump_pin func
+    config_file="$(boot_config_path)"
+    light_pin=$(grep -E '^LIGHT_PIN=' "$INSTALL_DIR/.env" 2>/dev/null | tail -n1 | cut -d= -f2 | tr -d '[:space:]"')
+    pump_pin=$(grep -E '^PUMP_PIN=' "$INSTALL_DIR/.env" 2>/dev/null | tail -n1 | cut -d= -f2 | tr -d '[:space:]"')
+    light_pin=${light_pin:-18}
+    pump_pin=${pump_pin:-24}
+    case "$light_pin" in
+        18) func=2 ;;
+        12) func=4 ;;
+        *) log_error "LIGHT_PIN=$light_pin has no hardware PWM; use 18 (or 12). Skipping PWM overlays."
+           return ;;
+    esac
+    if [ -z "$config_file" ]; then
+        log_error "No config.txt found; add dtoverlay=pwm,pin=$light_pin,func=$func and dtoverlay=pwm-gpio,gpio=$pump_pin by hand."
+        return
+    fi
+    _backup_file "$config_file"
+    # Replace any block from an earlier run, then append ours (under [all] at the end).
+    sudo sed -i '/^# >>> garden-of-eden pwm/,/^# <<< garden-of-eden pwm/d' "$config_file"
+    sudo sed -i 's/^dtparam=audio=on/dtparam=audio=off/' "$config_file"
+    sudo tee -a "$config_file" > /dev/null <<EOF
+# >>> garden-of-eden pwm (managed by bin/setup.sh)
+[all]
+dtoverlay=pwm,pin=$light_pin,func=$func
+dtoverlay=pwm-gpio,gpio=$pump_pin
+# <<< garden-of-eden pwm
+EOF
+    log_pass "Kernel PWM overlays added to $config_file (light GPIO $light_pin, pump GPIO $pump_pin). Reboot to load them."
+    # pigpiod from an older install would also drive these pins; retire it.
+    if systemctl list-unit-files pigpiod.service >/dev/null 2>&1 && systemctl is-enabled pigpiod >/dev/null 2>&1; then
+        sudo systemctl disable --now pigpiod >/dev/null 2>&1 && log_info "Disabled pigpiod (no longer used)."
+    fi
 }
 
 # Setup and start MQTT service
@@ -363,17 +395,13 @@ function setup_mqtt_service {
     cat > $service_file <<EOF
 [Unit]
 Description=MQTT Service
-Requires=pigpiod.service
-After=network-online.target pigpiod.service
+After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
 User=$USER
 WorkingDirectory=$INSTALL_DIR
-# Wait (up to 60s) for pigpiod to accept connections before starting, so the
-# service doesn't crash-restart during the boot race.
-ExecStartPre=/bin/bash -c 'for i in \$(seq 1 60); do (echo > /dev/tcp/127.0.0.1/8888) >/dev/null 2>&1 && exit 0; sleep 1; done; exit 0'
 ExecStart=$INSTALL_DIR/venv/bin/python $INSTALL_DIR/mqtt.py
 Restart=always
 RestartSec=5
@@ -397,8 +425,7 @@ function setup_api_service {
     cat > $service_file <<EOF
 [Unit]
 Description=Garden of Eden REST API + Web UI
-After=network.target pigpiod.service
-Wants=pigpiod.service
+After=network.target
 
 [Service]
 User=$USER
@@ -496,10 +523,12 @@ function print_plan {
     cat >&2 <<PLAN
 
 === Garden of Eden setup — planned system changes (sudo) ===
-  1. apt install: i2c-tools fswebcam ffmpeg pigpio python3(-pip,-venv)
+  1. apt install: i2c-tools fswebcam ffmpeg python3(-pip,-venv)
      mosquitto(-clients) openssh-server avahi-daemon
   2. Create Python venv in $INSTALL_DIR/venv and pip install requirements
   3. Enable I2C: edit $cfg, /etc/modules, and raspi-config   [backups: *.garden.bak]
+     Kernel PWM for light + pump: dtoverlay=pwm and pwm-gpio in $cfg,
+     dtparam=audio=off, disable pigpiod if present   (needs a reboot)
   4. Add user '$(whoami)' to groups: i2c, gpio, dialout
   5. Symlink /usr/local/bin/{light,water,garden-update}
   6. Install camera udev rules -> /etc/udev/rules.d/
@@ -549,8 +578,7 @@ install_udev_rules
 enable_ssh
 setup_mdns_hostname
 
-#Note: pigpiod will be started by mqtt.service
-#enable_pigpiod_service
+setup_pwm_overlays
 
 setup_mqtt_service
 setup_api_service

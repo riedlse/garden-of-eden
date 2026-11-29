@@ -51,11 +51,16 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 LOG_FILE = os.getenv("LOG_FILE", "gardyn.log")
 
 # ---------------------------------------------------------------------------
-# pigpio connection (PiGPIOFactory). For Docker, point at the pigpiod
-# container, e.g. PIGPIO_HOST=pigpiod PIGPIO_PORT=8888.
+# Kernel PWM (app/lib/pwm.py). The light uses the hardware PWM block and the
+# pump the pwm-gpio driver; bin/setup.sh loads both overlays. Leave the chips
+# empty to auto-detect them, or name one explicitly (e.g. pwmchip0).
+# PWM_SYSFS_ROOT is only changed by the simulator and tests.
 # ---------------------------------------------------------------------------
-PIGPIO_HOST = os.getenv("PIGPIO_HOST") or None
-PIGPIO_PORT = _get_int("PIGPIO_PORT", 8888)
+PWM_SYSFS_ROOT = os.getenv("PWM_SYSFS_ROOT", "/sys/class/pwm")
+LIGHT_PWM_CHIP = os.getenv("LIGHT_PWM_CHIP", "")
+LIGHT_PWM_CHANNEL = _get_int("LIGHT_PWM_CHANNEL", 0)
+PUMP_PWM_CHIP = os.getenv("PUMP_PWM_CHIP", "")
+PUMP_PWM_CHANNEL = _get_int("PUMP_PWM_CHANNEL", 0)
 
 # ---------------------------------------------------------------------------
 # Sensor / hardware model

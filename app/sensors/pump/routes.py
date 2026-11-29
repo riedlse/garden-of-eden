@@ -5,7 +5,6 @@ from flask import Blueprint, jsonify, request
 
 import config
 from app.lib import state as state_lib
-from app.lib.hardware import get_pin_factory
 from app.lib.lib import check_sensor_guard, parse_level
 
 from .pump import Pump as PumpControl
@@ -19,7 +18,6 @@ try:
     pump_control = PumpControl(
         pin=config.PUMP_PIN,
         frequency=config.PUMP_FREQUENCY,
-        pin_factory=get_pin_factory(),
     )
 except Exception as exc:
     logger.error("Failed to initialize Pump: %s", exc)

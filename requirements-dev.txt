@@ -1,5 +1,5 @@
 # Dev/CI dependencies — pure-Python only, installable off-Pi.
-# Hardware libraries (gpiozero, board/blinka, adafruit-*, pigpio, smbus,
+# Hardware libraries (gpiozero, lgpio, board/blinka, adafruit-*, smbus,
 # pi-ina219, etc.) are NOT listed here; the test suite stubs them via
 # tests/_hwstub.py so unit tests run on any machine.
 flask==3.0.2

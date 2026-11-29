@@ -4,14 +4,17 @@ Unlike the test stubs (tests/_hwstub.py, which are bare MagicMocks for unit
 tests), these fakes behave like the real devices so the web UI and Home
 Assistant feel alive:
 
-- Actuators (PWMLED) remember their value, so brightness/speed reads reflect
-  what you set.
+- The light and pump write to a fake ``/sys/class/pwm`` tree under
+  ``simulator/.sim/pwm`` (the same files the kernel exposes on a Pi), so
+  brightness/speed reads reflect what you set, and the web and MQTT simulators
+  share one light and pump just like the real services do.
 - The distance sensor oscillates slowly through the low-water threshold so you
   can watch the alert toggle.
 - Temp/humidity/PCB/power sensors return believable values with light noise.
 """
 
 import math
+import os
 import sys
 import time
 import types
@@ -23,17 +26,6 @@ def _noise(amplitude):
     # Deterministic-ish wobble without random (keeps logs stable-ish).
     t = time.time() - _START
     return amplitude * math.sin(t / 7.0)
-
-
-class FakePWMLED:
-    """Mimics gpiozero.PWMLED; remembers its 0..1 value."""
-
-    def __init__(self, pin, pin_factory=None):
-        self.pin = pin
-        self.value = 0.0
-
-    def close(self):
-        self.value = 0.0
 
 
 class FakeDistanceSensor:
@@ -48,6 +40,9 @@ class FakeDistanceSensor:
         cm = 8 + 4 * math.sin(t / 120.0)
         return cm / 100.0
 
+    def close(self):
+        pass
+
 
 class FakeButton:
     def __init__(self, *args, **kwargs):
@@ -55,19 +50,7 @@ class FakeButton:
         self.when_held = None
         self.when_released = None
 
-
-class FakePiGPIOFactory:
-    def __init__(self, *args, **kwargs):
-        pass
-
-
-class _FakePiGPIO:
-    connected = True
-
-    def set_PWM_frequency(self, pin, frequency):
-        return frequency
-
-    def stop(self):
+    def close(self):
         pass
 
 
@@ -152,18 +135,8 @@ def install():
     pct.PCT2075 = _FakePCT2075
 
     gpiozero = _module("gpiozero")
-    gpiozero.PWMLED = FakePWMLED
     gpiozero.DistanceSensor = FakeDistanceSensor
     gpiozero.Button = FakeButton
-
-    pins = _module("gpiozero.pins")
-    pins_pigpio = _module("gpiozero.pins.pigpio")
-    pins_pigpio.PiGPIOFactory = FakePiGPIOFactory
-    gpiozero.pins = pins
-    pins.pigpio = pins_pigpio
-
-    pigpio = _module("pigpio")
-    pigpio.pi = lambda *a, **k: _FakePiGPIO()
 
     smbus = _module("smbus")
     smbus.SMBus = _FakeSMBus
@@ -171,3 +144,11 @@ def install():
     ina219 = _module("ina219")
     ina219.INA219 = _FakeINA219
     ina219.DeviceRangeError = _DeviceRangeError
+
+    # Fake kernel PWM for the light and pump. Set before ``config`` is imported.
+    pwm_root = os.environ.setdefault(
+        "PWM_SYSFS_ROOT", os.path.join(os.path.dirname(__file__), ".sim", "pwm")
+    )
+    from app.lib.pwm import create_fake_tree
+
+    create_fake_tree(pwm_root)

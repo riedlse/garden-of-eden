@@ -12,7 +12,6 @@ This pulls the latest code, refreshes the venv, and restarts `mqtt.service`.
 ## Checking service health
 
 ```bash
-sudo systemctl status pigpiod
 sudo systemctl status mqtt.service
 sudo systemctl status mosquitto      # if the broker runs on the Pi
 ./bin/show-mqtt-logs.sh              # journalctl -u mqtt.service
@@ -33,9 +32,11 @@ curl localhost:5000/temperature      # 503 means the sensor is unreachable
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `Failed to connect to pigpiod` | daemon not running | `sudo systemctl start pigpiod` |
+| `No hardware PWM chip` / `No gpio PWM chip` in the logs | PWM overlays not loaded | check `ls /sys/class/pwm`; re-run `bin/setup.sh` (adds the overlays) and reboot |
+| `pwm0 is missing or not writable` | user not in the `gpio` group | `sudo usermod -aG gpio $USER`, log in again |
+| Distance reads fail with "GPIO busy" | another process holds the sensor lines | the drivers retry; stop a stray `distance.py` run |
 | Sensor endpoint returns 503 | I2C device unplugged / wrong `SENSOR_TYPE` | reseat; check `i2cdetect`; set `SENSOR_TYPE` |
-| Light flickers | software PWM / wrong factory | ensure pigpio is used (it is by default) |
+| Light flickers | light not on the hardware PWM channel | `dtoverlay=pwm,pin=18,func=2` must be in config.txt; `LIGHT_PWM_CHIP` should name the hardware chip |
 | Camera 503 | `fswebcam` missing or wrong device | `sudo apt install fswebcam`; check `UPPER_CAMERA_DEVICE` |
 | Cameras swap after reboot | unstable `/dev/videoN` | install udev rules (`bin/setup.sh`), use `/dev/gardyn-*` |
 | Water-low never triggers | `WATER_LOW_CM` unset/0 | set a threshold in `.env` |

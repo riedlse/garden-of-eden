@@ -1,7 +1,6 @@
 [Unit]
 Description=MQTT Service
-Requires=pigpiod.service
-After=network.target pigpiod.service
+After=network.target
 
 [Service]
 User=gardyn

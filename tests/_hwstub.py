@@ -67,25 +67,21 @@ def install():
         def __init__(self, *a, **k):
             pass
 
+        def close(self):
+            pass
+
     class _Button:
         def __init__(self, *a, **k):
             self.when_pressed = None
             self.when_released = None
 
+        def close(self):
+            pass
+
     gpiozero = _module("gpiozero")
     gpiozero.PWMLED = _PWMLED
     gpiozero.DistanceSensor = _DistanceSensor
     gpiozero.Button = _Button
-
-    pins = _module("gpiozero.pins")
-    pins_pigpio = _module("gpiozero.pins.pigpio")
-    pins_pigpio.PiGPIOFactory = MagicMock(name="PiGPIOFactory")
-    gpiozero.pins = pins
-    pins.pigpio = pins_pigpio
-
-    # --- pigpio ---
-    pigpio = _module("pigpio")
-    pigpio.pi = MagicMock(name="pigpio.pi")
 
     # --- smbus --- (real fake so device-presence checks return cleanly)
     class _SMBus:

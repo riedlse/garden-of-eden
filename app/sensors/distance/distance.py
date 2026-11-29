@@ -1,8 +1,8 @@
 # distance.py
 
+import time
 
 from gpiozero import DistanceSensor
-from gpiozero.pins.pigpio import PiGPIOFactory
 
 import config
 
@@ -18,32 +18,48 @@ class MeasurementError(Exception):
 
 class Distance:
     """
-    Class to handle distance measurements using the Raspberry Pi GPIO with gpiozero.
+    Ultrasonic water-level sensor (HC-SR04 style) read through gpiozero.
 
-    Attributes:
-        sensor (DistanceSensor): The DistanceSensor object for distance measurements.
-        pin_factory (PiGPIOFactory): The factory for GPIO pin configuration.
+    The trigger/echo lines are claimed only for the duration of a measurement
+    and released afterwards. With gpiozero's lgpio backend a GPIO line belongs
+    to one process at a time, and both the REST API and the MQTT service read
+    the tank, so neither may hold the lines between readings. A fresh sensor
+    per measurement also means a reading can never be a stale value left in a
+    long-lived sensor's queue.
     """
+
+    OPEN_ATTEMPTS = 5
+    RETRY_DELAY = 0.3  # seconds; another process may be mid-measurement
 
     def __init__(self, pin_factory=None):
         """
-        Initializes the DistanceSensor object with the specified or default pin factory.
-
         Args:
-            pin_factory (PiGPIOFactory, optional): A custom pin factory for GPIO configuration. Defaults to PiGPIOFactory.
-
-        Raises:
-            MeasurementError: If the DistanceSensor fails to initialize.
+            pin_factory (gpiozero Factory, optional): custom pin factory; defaults to
+                gpiozero's own choice (lgpio on Raspberry Pi OS).
         """
-        self.pin_factory = pin_factory if pin_factory else PiGPIOFactory()
+        self.pin_factory = pin_factory
+
+    def _open(self):
+        last_error = None
+        for attempt in range(self.OPEN_ATTEMPTS):
+            try:
+                return DistanceSensor(
+                    echo=config.DISTANCE_ECHO_PIN,
+                    trigger=config.DISTANCE_TRIGGER_PIN,
+                    pin_factory=self.pin_factory,
+                )
+            except Exception as e:  # e.g. the lines are busy in the other process
+                last_error = e
+                if attempt + 1 < self.OPEN_ATTEMPTS:
+                    time.sleep(self.RETRY_DELAY)
+        raise MeasurementError(f"Failed to initialize DistanceSensor: {last_error}")
+
+    @staticmethod
+    def _read(sensor):
         try:
-            self.sensor = DistanceSensor(
-                echo=config.DISTANCE_ECHO_PIN,
-                trigger=config.DISTANCE_TRIGGER_PIN,
-                pin_factory=self.pin_factory,
-            )
+            return round(sensor.distance * 100, 2)  # metres -> cm
         except Exception as e:
-            raise MeasurementError(f"Failed to initialize DistanceSensor: {e}")
+            raise MeasurementError(f"Measurement failed: {e}")
 
     def measure_once(self):
         """
@@ -53,31 +69,34 @@ class Distance:
             float: The measured distance in centimeters.
 
         Raises:
-            MeasurementError: If the measurement fails.
+            MeasurementError: If the sensor cannot be opened or read.
         """
+        sensor = self._open()
         try:
-            distance = self.sensor.distance * 100  # Convert to cm
-            return round(distance, 2)
-        except Exception as e:
-            raise MeasurementError(f"Measurement failed: {e}")
+            return self._read(sensor)
+        finally:
+            sensor.close()
 
-    def measure(self):
+    def measure(self, samples=10):
         """
-        Measures the distance multiple times and returns the average of the median values.
+        Measures the distance several times and returns the median.
 
         Returns:
-            float: The average of the median distance measurements in cm.
+            float: The median distance measurement in cm.
 
         Raises:
             MeasurementError: If no successful measurements are obtained.
         """
+        sensor = self._open()
         measurements = []
-        for _ in range(10):
-            try:
-                measurement = self.measure_once()
-                measurements.append(measurement)
-            except MeasurementError:
-                pass  # Handle individual measurement errors gracefully
+        try:
+            for _ in range(samples):
+                try:
+                    measurements.append(self._read(sensor))
+                except MeasurementError:
+                    pass  # Handle individual measurement errors gracefully
+        finally:
+            sensor.close()
         if not measurements:
             raise MeasurementError("No successful measurements")
         median_value = self.median(measurements)

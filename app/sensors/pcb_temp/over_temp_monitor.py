@@ -3,10 +3,8 @@ import time
 import adafruit_pct2075
 import board
 from gpiozero import Button
-from gpiozero.pins.pigpio import PiGPIOFactory
 
-factory = PiGPIOFactory()
-button = Button(25, pull_up=False, pin_factory=factory)  # Pull down, use pigpio
+button = Button(25, pull_up=False)  # pull-down; gpiozero's default (lgpio) pin factory
 
 i2c = board.I2C()  # uses board.SCL and board.SDA
 pct = adafruit_pct2075.PCT2075(i2c, address=0x48)
