@@ -16,6 +16,8 @@ Three control surfaces sit on **one driver layer** (`app/sensors/*`):
   (waitress, `:5000`). The UI is a single self-contained page, `app/web/index.html`, served at `/`.
 - **CLI** — every driver module runs standalone with argparse flags; the `light`/`water` shell
   wrappers (`bin/light.sh`, `bin/water.sh`) are what cron and the schedule feature call.
+  Without a terminal, `water.sh` sends its output to the system log (`journalctl -t
+  garden-water`) instead of stdout, so cron doesn't mail every run to the local mailbox.
 
 Upstream is `iot-root/garden-of-eden` (`main`); this repository is a fork of it: upstream's `main`
 plus merged feature branches. Upstream rebuilt its `main` in autumn 2026: the earlier squash
