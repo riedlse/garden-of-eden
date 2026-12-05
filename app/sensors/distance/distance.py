@@ -1,5 +1,6 @@
 # distance.py
 
+import contextlib
 import time
 
 from gpiozero import DistanceSensor
@@ -26,6 +27,15 @@ class Distance:
     the tank, so neither may hold the lines between readings. A fresh sensor
     per measurement also means a reading can never be a stale value left in a
     long-lived sensor's queue.
+
+    Closing the sensor is not enough to release the lines: gpiozero's lgpio
+    pins "reset" a line on close by claiming it again as an input, and only
+    closing the factory's chip handle frees it. Each measurement therefore gets
+    its own pin factory, closed afterwards. Without that, whichever process
+    measured first kept the lines until it exited and the other got "GPIO
+    busy" forever (seen on the tower 2026-12-05: the API could never read the
+    tank while mqtt.py could). A failed construction's leaked pin reservation
+    (gpiozero records it before opening the pin) is discarded with the factory.
     """
 
     OPEN_ATTEMPTS = 5
@@ -39,19 +49,49 @@ class Distance:
         """
         self.pin_factory = pin_factory
 
-    def _open(self):
+    def _factory(self):
+        """Return ``(factory, owned)`` for one measurement.
+
+        A caller-supplied factory is used as is and never closed. Otherwise a
+        private lgpio factory is created (``owned``), to be closed after the
+        measurement so its lines are really freed. Off-Pi there is no lgpio
+        backend, and gpiozero's default (or a test/simulator stub) is used.
+        """
+        if self.pin_factory is not None:
+            return self.pin_factory, False
+        try:
+            from gpiozero.pins.lgpio import LGPIOFactory
+        except ImportError:
+            return None, False
+        return LGPIOFactory(), True
+
+    @contextlib.contextmanager
+    def _sensor(self):
+        """Open the sensor for one measurement and release its lines afterwards."""
         last_error = None
         for attempt in range(self.OPEN_ATTEMPTS):
+            factory, owned = None, False
             try:
-                return DistanceSensor(
+                factory, owned = self._factory()
+                sensor = DistanceSensor(
                     echo=config.DISTANCE_ECHO_PIN,
                     trigger=config.DISTANCE_TRIGGER_PIN,
-                    pin_factory=self.pin_factory,
+                    pin_factory=factory,
                 )
             except Exception as e:  # e.g. the lines are busy in the other process
                 last_error = e
+                if owned:
+                    factory.close()
                 if attempt + 1 < self.OPEN_ATTEMPTS:
                     time.sleep(self.RETRY_DELAY)
+                continue
+            try:
+                yield sensor
+            finally:
+                sensor.close()
+                if owned:
+                    factory.close()
+            return
         raise MeasurementError(f"Failed to initialize DistanceSensor: {last_error}")
 
     @staticmethod
@@ -71,11 +111,8 @@ class Distance:
         Raises:
             MeasurementError: If the sensor cannot be opened or read.
         """
-        sensor = self._open()
-        try:
+        with self._sensor() as sensor:
             return self._read(sensor)
-        finally:
-            sensor.close()
 
     def measure(self, samples=10):
         """
@@ -87,16 +124,13 @@ class Distance:
         Raises:
             MeasurementError: If no successful measurements are obtained.
         """
-        sensor = self._open()
         measurements = []
-        try:
+        with self._sensor() as sensor:
             for _ in range(samples):
                 try:
                     measurements.append(self._read(sensor))
                 except MeasurementError:
                     pass  # Handle individual measurement errors gracefully
-        finally:
-            sensor.close()
         if not measurements:
             raise MeasurementError("No successful measurements")
         median_value = self.median(measurements)
