@@ -5,6 +5,7 @@ Covers the false-alarm fixes: a single ultrasonic spike must not trip the alert
 before the retained state flips to ON.
 """
 
+import os
 import unittest
 from unittest import mock
 
@@ -71,6 +72,40 @@ class WaterLowTestCase(unittest.TestCase):
             result = self.mqtt.evaluate_water_low(self.client)
         self.assertIsNone(result)
         self.assertIsNone(self.client.last_low())
+
+
+class WaterLevelRecordTestCase(unittest.TestCase):
+    """The MQTT service owns the sensor and saves each reading for the API."""
+
+    @classmethod
+    def setUpClass(cls):
+        import mqtt
+
+        cls.mqtt = mqtt
+
+    def test_reading_is_published_and_saved_for_the_api(self):
+        import config
+        from app.lib.water import load_reading
+
+        client = FakeClient()
+        self.mqtt.record_water_level(client, 8.87)
+        self.addCleanup(
+            lambda: os.path.exists(config.WATER_READING_FILE)
+            and os.remove(config.WATER_READING_FILE)
+        )
+        self.assertIn((self.mqtt.BASE_TOPIC + "/water/level", "8.87"), client.published)
+        self.assertEqual(load_reading(config.WATER_READING_FILE, 60)["distance"], 8.87)
+
+    def test_save_failure_still_publishes(self):
+        client = FakeClient()
+        with mock.patch.object(self.mqtt, "save_reading", side_effect=OSError("disk full")):
+            self.mqtt.record_water_level(client, 8.87)
+        self.assertEqual(len(client.published), 1)
+
+    def test_mqtt_has_its_own_distance_driver(self):
+        from app.sensors.distance.distance import Distance
+
+        self.assertIsInstance(self.mqtt.distance_sensor, Distance)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,8 @@ curl localhost:5000/temperature      # 503 means the sensor is unreachable
 |---|---|---|
 | `No hardware PWM chip` / `No gpio PWM chip` in the logs | PWM overlays not loaded | check `ls /sys/class/pwm`; re-run `bin/setup.sh` (adds the overlays) and reboot |
 | `pwm0 is missing or not writable` | user not in the `gpio` group | `sudo usermod -aG gpio $USER`, log in again |
-| Distance reads fail with "GPIO busy" | another process holds the sensor lines | the drivers retry; stop a stray `distance.py` run |
+| `GET /distance` returns 503 "No recent water-level reading" | `mqtt.service` is down, or every recent tank read failed | `systemctl status mqtt.service`; `grep -i distance mqtt.log` in the repo directory |
+| Distance reads fail with "GPIO busy" / "already in use" | another process holds the sensor lines (only `mqtt.py` should) | stop a stray `distance.py` run; restart `garden-api` if it is still on code from before the API stopped measuring |
 | Sensor endpoint returns 503 | I2C device unplugged / wrong `SENSOR_TYPE` | reseat; check `i2cdetect`; set `SENSOR_TYPE` |
 | Light flickers | light not on the hardware PWM channel | `dtoverlay=pwm,pin=18,func=2` must be in config.txt; `LIGHT_PWM_CHIP` should name the hardware chip |
 | Camera 503 | `fswebcam` missing or wrong device | `sudo apt install fswebcam`; check `UPPER_CAMERA_DEVICE` |

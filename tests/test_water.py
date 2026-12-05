@@ -1,6 +1,9 @@
+import os
+import shutil
+import tempfile
 import unittest
 
-from app.lib.water import gallons_remaining, is_water_low
+from app.lib.water import gallons_remaining, is_water_low, load_reading, save_reading
 
 
 class WaterLowTestCase(unittest.TestCase):
@@ -41,3 +44,32 @@ class GallonsRemainingTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SavedReadingTestCase(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.path = os.path.join(d, "water.json")
+
+    def test_round_trip(self):
+        save_reading(self.path, 8.87, now=1000.0)
+        self.assertEqual(
+            load_reading(self.path, max_age=420, now=1100.0),
+            {"distance": 8.87, "measured_at": 1000.0, "age": 100.0},
+        )
+
+    def test_stale_reading_is_none(self):
+        save_reading(self.path, 8.87, now=1000.0)
+        self.assertIsNone(load_reading(self.path, max_age=420, now=1421.0))
+
+    def test_reading_from_the_future_is_none(self):
+        # The clock jumped backwards (e.g. before NTP sync): don't trust it.
+        save_reading(self.path, 8.87, now=1000.0)
+        self.assertIsNone(load_reading(self.path, max_age=420, now=900.0))
+
+    def test_missing_or_corrupt_file_is_none(self):
+        self.assertIsNone(load_reading(self.path, max_age=420))
+        with open(self.path, "w") as fh:
+            fh.write("{not json")
+        self.assertIsNone(load_reading(self.path, max_age=420))

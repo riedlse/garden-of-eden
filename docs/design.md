@@ -47,8 +47,10 @@ level when a process exits or restarts. No daemon is needed.
 
 The button and the ultrasonic distance sensor use gpiozero's default pin
 factory, `lgpio`, over the GPIO character device. A line there belongs to one
-process at a time, so the distance driver claims trigger/echo only for the
-length of a measurement; the API and the MQTT service both read the tank.
+process at a time, and gpiozero's lgpio pins don't hand a line back when the
+sensor closes, so the MQTT service is the only process that reads the tank. It
+saves each reading with a timestamp (`WATER_READING_FILE`); `GET /distance`
+serves that file and answers 503 once it is stale.
 
 ## Why a Pi Zero 2
 

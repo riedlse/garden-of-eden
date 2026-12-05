@@ -1,3 +1,5 @@
+import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -124,20 +126,44 @@ class DistanceBlueprintTestCase(BaseTestCase):
         self.app.config["TESTING"] = True
         self.client = self.app.test_client()
 
-    @patch("app.sensors.distance.routes.distance_control.measure_once")
-    def test_get_distance(self, mock_measure_once):
-        # Mocking the return value of measure_once method to simulate a distance value of 55.5
-        mock_measure_once.return_value = 55.5
+    def _save(self, distance, age):
+        import config
+        from app.lib.water import save_reading
 
-        # Making a GET request to the /measure endpoint
+        save_reading(config.WATER_READING_FILE, distance, now=time.time() - age)
+        self.addCleanup(
+            lambda: os.path.exists(config.WATER_READING_FILE)
+            and os.remove(config.WATER_READING_FILE)
+        )
+
+    def test_get_distance_serves_the_saved_reading(self):
+        # The API never measures; it serves what the MQTT service saved.
+        self._save(55.5, age=10)
         response = self.client.get(f"{self.BASE_ROUTE}/measure")
-
-        # Asserting that the status code is 200 OK
         self.assertEqual(response.status_code, 200)
+        body = response.get_json()
+        # 55.5cm is past empty -> 0 gallons.
+        self.assertEqual(body["distance"], 55.5)
+        self.assertEqual(body["gallons"], 0.0)
+        self.assertIn("measured_at", body)
 
-        # Asserting that the response JSON contains the mocked distance value
-        # plus the derived gallons estimate (55.5cm is past empty -> 0 gallons).
-        self.assertEqual(response.get_json(), {"distance": 55.5, "gallons": 0.0})
+    def test_stale_reading_is_503(self):
+        import config
+
+        self._save(8.0, age=config.WATER_READING_MAX_AGE + 1)
+        response = self.client.get(self.BASE_ROUTE)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("error", response.get_json())
+
+    def test_no_reading_is_503(self):
+        response = self.client.get(self.BASE_ROUTE)
+        self.assertEqual(response.status_code, 503)
+
+    @patch("app.sensors.distance.distance.DistanceSensor")
+    def test_api_never_opens_the_sensor(self, mock_sensor):
+        self._save(8.0, age=0)
+        self.client.get(self.BASE_ROUTE)
+        mock_sensor.assert_not_called()
 
 
 class PCBTempBlueprintTestCase(BaseTestCase):

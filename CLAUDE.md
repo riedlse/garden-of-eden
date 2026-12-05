@@ -228,12 +228,21 @@ everywhere except the UI's input limits, and the API answers 400 to a too-long `
   reconciled from the schedule rather than from `~/.garden_state.json`. Upstream still runs on
   pigpio; its open branch `fix/light-state-button` patches the pigpio `Light` and will conflict
   with this fork's `light.py`.
-- **The distance sensor is shared by claiming it per measurement.** With lgpio a GPIO line
-  belongs to one process at a time, so `Distance` opens a gpiozero `DistanceSensor` for each
-  `measure_once()`/`measure()` and closes it afterwards, retrying a few times when the other
-  process holds the lines. This also ended the frozen readings seen on 2026-10-28, when the API
-  process's long-lived sensor queue stuck at one value for a week. The button lives only in
-  `mqtt.py`; running `distance.py` by hand while the services run can briefly collide (it retries).
+- **Only `mqtt.py` reads the distance sensor; the API serves its saved reading.** With lgpio a
+  GPIO line belongs to one process, and gpiozero 2.0.1's `LGPIOPin.close()` re-claims the line
+  as an input instead of freeing it, so whichever process measured first held GPIO 19/26 until it
+  exited and the other got "GPIO19 already in use" forever (seen on the tower, 2026-12-05).
+  Closing the whole `LGPIOFactory` per measurement does free them, but lgpio's callback thread
+  then crashes (`NoneType & int`) and breaks later readings, so that was reverted. Now `mqtt.py`
+  constructs its own `Distance()`, and `record_water_level()` publishes each median reading and
+  saves it with a timestamp to `WATER_READING_FILE` (`~/.garden_water.json`, via
+  `app.lib.water.save_reading`). `GET /distance` builds no driver: it returns that reading plus
+  `measured_at`, or **503** once it is older than `WATER_READING_MAX_AGE` (default
+  2 × `WATER_CHECK_SECONDS` + 60 = 420 s), i.e. `mqtt.service` is down. The API can't force a
+  fresh reading; `water/level/get` over MQTT can. `Distance` still opens a `DistanceSensor` per
+  measurement (no stale queue: the frozen readings of 2026-10-28); a `distance.py` CLI run while
+  `mqtt.service` is up fails after its retries. `simulator/serve.py` runs a thread that writes
+  the reading in place of `mqtt.py`.
 - Tests drive it offline: `tests/test_mqtt_control.py` and `tests/test_discovery.py` import
   `mqtt` under the stubs and call `on_message` / `send_discovery_messages` with a fake client.
 
