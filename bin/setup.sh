@@ -125,19 +125,30 @@ function setup_python_env {
     log_info "Creating a python virtual environment and installing dependencies"
     python3 -m venv $INSTALL_DIR/venv > "$PYTHON_ENV_LOG_FILE" 2>&1 &
     show_spinner
-    wait $!
+    if ! wait $!; then
+        cat "$PYTHON_ENV_LOG_FILE"
+        log_error "Creating the Python virtual environment failed; stopping before any services are installed."
+        exit 1
+    fi
+
+    # Raspberry Pi OS's /etc/pip.conf adds piwheels as an extra index. piwheels only
+    # builds 32-bit ARM wheels, so on 64-bit it supplies nothing and is just a second
+    # index that can fail the install. A pip.conf inside the venv overrides it for
+    # every pip run in this venv (setup, bin/update.sh, bin/autoupdate.sh).
+    if [ "$(uname -m)" = "aarch64" ]; then
+        printf '[global]\nextra-index-url =\n' > "$INSTALL_DIR/venv/pip.conf"
+    fi
 
     source $INSTALL_DIR/venv/bin/activate
     pip3 install -r $INSTALL_DIR/requirements.txt >> "$PYTHON_ENV_LOG_FILE" 2>&1 &
     show_spinner
-    wait $!
-
-    if [ $? -ne 0 ]; then
-        log_error "Python environment setup failed. Check the log file for details."
+    if ! wait $!; then
         cat "$PYTHON_ENV_LOG_FILE"
-    else
-        log_pass "Python environment set up successfully. See $PYTHON_ENV_LOG_FILE"
+        log_error "Installing the Python requirements failed; stopping before any services are installed."
+        log_error "Fix the error above (see $PYTHON_ENV_LOG_FILE), then re-run bin/setup.sh."
+        exit 1
     fi
+    log_pass "Python environment set up successfully. See $PYTHON_ENV_LOG_FILE"
 
     deactivate
 }
