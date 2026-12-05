@@ -20,12 +20,13 @@ class Distance:
     """
     Ultrasonic water-level sensor (HC-SR04 style) read through gpiozero.
 
-    The trigger/echo lines are claimed only for the duration of a measurement
-    and released afterwards. With gpiozero's lgpio backend a GPIO line belongs
-    to one process at a time, and both the REST API and the MQTT service read
-    the tank, so neither may hold the lines between readings. A fresh sensor
-    per measurement also means a reading can never be a stale value left in a
-    long-lived sensor's queue.
+    A gpiozero ``DistanceSensor`` is opened for each measurement and closed
+    afterwards, so a reading can never be a stale value left in a long-lived
+    sensor's queue. With gpiozero's lgpio backend a GPIO line belongs to one
+    process, and ``close()`` does not hand the lines back (lgpio re-claims them
+    as inputs until the process exits), so only the MQTT service measures; the
+    REST API serves the reading it saves. A CLI run while ``mqtt.service`` is up
+    fails to open the lines after the retries.
     """
 
     OPEN_ATTEMPTS = 5

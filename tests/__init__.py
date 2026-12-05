@@ -21,6 +21,8 @@ os.environ.setdefault("SENSOR_TYPE", "DHT20")
 _PWM_ROOT = tempfile.mkdtemp(prefix="garden-test-pwm-")
 atexit.register(shutil.rmtree, _PWM_ROOT, True)
 os.environ["PWM_SYSFS_ROOT"] = _PWM_ROOT
+# The MQTT service saves tank readings for the API; keep them out of the home dir.
+os.environ["WATER_READING_FILE"] = os.path.join(_PWM_ROOT, "water.json")
 
 from . import _hwstub  # noqa: E402
 

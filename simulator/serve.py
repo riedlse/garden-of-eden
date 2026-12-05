@@ -8,6 +8,8 @@ placeholder image so the UI renders end to end.
 
 import base64
 import os
+import threading
+import time
 
 # Seed sim-friendly config BEFORE importing config/app (config reads env at import).
 os.environ.setdefault("SENSOR_TYPE", "DHT20")
@@ -20,6 +22,7 @@ os.makedirs(_state, exist_ok=True)
 os.environ.setdefault("STATE_FILE", os.path.join(_state, "state.json"))
 os.environ.setdefault("GROW_STATE_FILE", os.path.join(_state, "grow.json"))
 os.environ.setdefault("SCHEDULE_FILE", os.path.join(_state, "schedule.json"))
+os.environ.setdefault("WATER_READING_FILE", os.path.join(_state, "water.json"))
 
 from simulator import fake_hardware  # noqa: E402
 
@@ -52,8 +55,26 @@ def _fake_capture(device, output_path, resolution=None):
 # Route camera capture to the placeholder (no fswebcam needed).
 _camera.capture = _fake_capture
 
+import config  # noqa: E402
+from app.lib.water import save_reading  # noqa: E402
+from app.sensors.distance.distance import Distance  # noqa: E402
+
+
+def _water_reader(interval=10):
+    """Stand in for mqtt.py, which owns the tank sensor on a real unit: measure
+    the fake sensor and save the reading that GET /distance serves."""
+    sensor = Distance()
+    while True:
+        try:
+            save_reading(config.WATER_READING_FILE, sensor.measure(samples=5))
+        except Exception as exc:  # keep the simulator up whatever the fake does
+            print("simulated water reading failed:", exc)
+        time.sleep(interval)
+
+
 configure_logging()
 app = create_app()
+threading.Thread(target=_water_reader, daemon=True).start()
 
 if __name__ == "__main__":
     print("Garden of Eden simulator (web + REST) on http://localhost:5000/")

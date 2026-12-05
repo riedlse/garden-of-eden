@@ -134,6 +134,14 @@ TANK_CAPACITY_GALLONS = _get_float("TANK_CAPACITY_GALLONS", 5)
 # low-water alert. Kept short so a transient false alarm self-clears quickly.
 WATER_CHECK_SECONDS = _get_int("WATER_CHECK_SECONDS", 180)
 
+# Only the MQTT service reads the ultrasonic sensor (with lgpio a GPIO line belongs
+# to one process). It saves each reading here, and the REST API serves that file,
+# answering 503 once the reading is older than WATER_READING_MAX_AGE seconds
+# (default: two missed checks plus a minute, i.e. mqtt.service is down or the
+# sensor keeps failing).
+WATER_READING_FILE = os.path.expanduser(os.getenv("WATER_READING_FILE", "~/.garden_water.json"))
+WATER_READING_MAX_AGE = _get_int("WATER_READING_MAX_AGE", 2 * WATER_CHECK_SECONDS + 60)
+
 # ---------------------------------------------------------------------------
 # Camera
 # ---------------------------------------------------------------------------

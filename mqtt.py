@@ -18,10 +18,9 @@ from app.lib import grow as grow_lib
 from app.lib import state as state_lib
 from app.lib.hardware import detect_model
 from app.lib.logging_config import configure_logging
-from app.lib.water import is_water_low
+from app.lib.water import is_water_low, save_reading
 from app.sensors.camera import camera as camera_mod
-from app.sensors.distance.distance import MeasurementError
-from app.sensors.distance.routes import distance_control
+from app.sensors.distance.distance import Distance, MeasurementError
 from app.sensors.humidity.humidity import humidity_sensor
 from app.sensors.light.routes import light_control
 from app.sensors.pcb_temp.pcb_temp import get_pcb_temperature
@@ -45,6 +44,7 @@ from config import (
     VERSION,
     WATER_CHECK_SECONDS,
     WATER_LOW_CM,
+    WATER_READING_FILE,
 )
 
 # Configure logging (shared config; level via LOG_LEVEL env). Use a dedicated
@@ -73,12 +73,14 @@ class MqttLogHandler(logging.Handler):
 
 
 # Reuse the singleton drivers the route modules already created at import time.
-# The light and pump are kernel PWM channels any process may share, and the
-# distance sensor claims its pins only while measuring.
+# The light and pump are kernel PWM channels any process may share. The distance
+# sensor is this process's alone: with lgpio a GPIO line belongs to one process,
+# so the REST API never measures and serves the reading saved by
+# record_water_level() instead. Constructing Distance claims no pins.
 
 pump = pump_control
 light = light_control
-distance_sensor = distance_control
+distance_sensor = Distance()
 
 # default on brightness
 brightness = 50
@@ -256,8 +258,6 @@ def flash_lights(times=3, delay=0.3):
 
 
 def safe_distance_measure():
-    # Reuses the shared distance driver; re-instantiating would raise
-    # GPIOPinInUse against the copy the API already holds.
     if distance_sensor is None:
         return None
     try:
@@ -288,6 +288,15 @@ def measure_distance_median(samples=5):
         return None
     readings.sort()
     return readings[len(readings) // 2]
+
+
+def record_water_level(client, distance):
+    """Publish a tank reading and save it for the REST API's GET /distance."""
+    client.publish(BASE_TOPIC + "/water/level", f"{distance:.2f}")
+    try:
+        save_reading(WATER_READING_FILE, distance)
+    except OSError as e:
+        logger.error(f"Failed to save water level for the API: {e}")
 
 
 # Debounce so a borderline reading can't flap the alert: require two consecutive
@@ -902,9 +911,9 @@ def on_message(client, userdata, msg):
 
         # === Water Level ===
         elif topic_suffix == "water/level/get":
-            distance = safe_distance_measure()
+            distance = measure_distance_median()
             if distance is not None:
-                client.publish(BASE_TOPIC + "/water/level", f"{distance:.2f}")
+                record_water_level(client, distance)
 
         elif topic_suffix == "water/low/cm/set":
             try:
@@ -1016,7 +1025,7 @@ def publish_water_level(client):
             distance = measure_distance_median()
         if distance is not None:
             logger.info(f"Publishing Water Level: {distance:.2f}cm")
-            client.publish(BASE_TOPIC + "/water/level", f"{distance:.2f}")
+            record_water_level(client, distance)
         sleep(WATER_CHECK_SECONDS)
 
 

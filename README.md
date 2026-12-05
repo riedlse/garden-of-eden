@@ -58,7 +58,7 @@ See [`docs/design.md`](docs/design.md) for architecture, and
 | POST | `/pump/on` `/pump/off` | toggle pump |
 | POST/GET | `/pump/speed` | set/get pump speed |
 | GET | `/pump/stats` | INA219 power data |
-| GET | `/distance` `/distance/measure` | water-level distance (cm) |
+| GET | `/distance` `/distance/measure` | last water-level reading from the MQTT service: distance (cm), gallons, `measured_at`; 503 if stale |
 | GET | `/temperature` `/humidity` `/pcb-temp` | environment sensors |
 | GET | `/camera/upper` `/camera/lower` | capture a still (JPEG) |
 | GET/POST | `/schedule` | lights/pump cron schedule |
