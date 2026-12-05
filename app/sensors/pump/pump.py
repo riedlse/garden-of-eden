@@ -7,8 +7,10 @@ from app.lib import pwm as pwm_lib
 class Pump:
     """The water pump, on the kernel's pwm-gpio channel (see ``app/lib/pwm.py``).
 
-    Constructing a ``Pump`` leaves a running pump running: a cron watering run
-    survives a service restart and still ends with its own ``--off``.
+    Constructing a ``Pump`` leaves a running pump running, so a CLI run or a new
+    process never disturbs a watering run in progress. Stopping ``mqtt.service``
+    does: its ``graceful_shutdown`` turns the pump off, so a service restart
+    ends any run early (a cron run still finishes with its own ``--off``).
     """
 
     def __init__(self, pin=config.PUMP_PIN, frequency=config.PUMP_FREQUENCY, pwm=None):

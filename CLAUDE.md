@@ -204,14 +204,20 @@ everywhere except the UI's input limits, and the API answers 400 to a too-long `
   command handlers currently do **not** persist, and `water/low/cm/set` only mutates a module
   global (lost on restart). The pump is never restarted from
   saved state: `restore_actuator_state` reads the real pump level, arms the safety cap if a run is
-  still going (a service restart mid-run), and otherwise clears a stale `pump_on: true` (a power
-  cut mid-run, which `/pump/on` and `/pump/run` leave behind) and lets cron do the next watering.
+  still going (started by cron or the API, or `mqtt.py` crashed mid-run), and otherwise clears a
+  stale `pump_on: true` (a power cut or service restart mid-run, which `/pump/on` and `/pump/run`
+  leave behind) and lets cron do the next watering. Verified on a Zero 2 W bench (2026-12-04): a
+  power pull mid-run left the pump pin low through boot and the stale flag was cleared.
 - **Driver construction never touches an output.** `Light` and `Pump` are kernel PWM channels:
-  constructing one only sets the frequency, and only if it differs, so service restarts and CLI
-  runs leave the light and a running pump exactly as they were, and `get_duty_cycle()` reads what
-  the pin is really doing in every process. A running pump therefore also survives a crash of
-  whatever started it, so `restore_actuator_state` arms the MQTT safety cap when it finds the
-  pump already running at startup. `mqtt.py` still uses a blocking `client.connect()`, so an
+  constructing one only sets the frequency, and only if it differs, so a new process or CLI run
+  leaves the light and a running pump exactly as they were, and `get_duty_cycle()` reads what
+  the pin is really doing in every process. The light survives every service restart. The pump
+  does not survive a stop of `mqtt.service` (`graceful_shutdown` turns it off, so a restart
+  or the nightly auto-update ends a run early), but it does survive a crash of whatever started
+  it and any `garden-api` restart, whose auto-off timer dies with the old process. So both
+  processes re-bound a run they find at startup: `restore_actuator_state` arms the MQTT safety
+  cap and `create_app` calls `arm_auto_off_if_running()` (a 20 s API run kept going for over a
+  minute after an API restart before that was added). `mqtt.py` still uses a blocking `client.connect()`, so an
   unreachable broker kills the process and systemd (`Restart=always`, `RestartSec=5`, no start
   limit) relaunches it forever, burning CPU and turning the pump off on every exit via
   `graceful_shutdown`. Keep `MQTT_BROKER=localhost` (the Pi's own mosquitto) until this is fixed;
@@ -279,9 +285,14 @@ and the schedule validation. The built-in web UI is a superset of the app.
   64-bit Trixie ships pigpio's client libraries but no `pigpiod`, one reason for the move.)
   On 64-bit there is no lgpio wheel for Python 3.13 (PyPI stops at cp312, piwheels builds no
   aarch64), so pip builds it from source; `install_packages` adds `build-essential python3-dev
-  swig liblgpio-dev` on aarch64 for that. A 64-bit install has not been tried yet. On
-  that image `sudo` prompts for a password, so `setup.sh` can stall on a prompt after the long
-  pip stage.
+  swig liblgpio-dev` on aarch64 for that. On aarch64 `setup_python_env` also writes
+  `venv/pip.conf` blanking the piwheels `extra-index-url` from `/etc/pip.conf`, since piwheels can
+  only fail there (it returned a transient 404 that broke the first 64-bit install); `update.sh`
+  and `autoupdate.sh` use the same venv pip, so they inherit it. A failed venv or `pip install`
+  now stops `setup.sh` before any service is installed. Verified on hardware 2026-12-04: a Pi
+  Zero 2 W on 64-bit Trixie installs, and both PWM outputs, pump jitter under full load and a
+  power pull mid-run checked out on a scope. On a stock image `sudo` prompts for a password, so
+  `setup.sh` can stall on a prompt after the long pip stage.
 - `app/integrations/` (Alexa, ThingsBoard) are documented no-op scaffolds behind `*_ENABLED` flags.
 - `app/sensors/pcb_temp/over_temp_monitor.py` is a standalone demo script (own `Button` on
   GPIO 25, blocking loop) that nothing imports or installs; don't run it alongside the services.

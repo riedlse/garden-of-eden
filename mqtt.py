@@ -1169,10 +1169,12 @@ def restore_actuator_state(client):
     """Restore the light to its last persisted state after a restart (#3).
 
     The pump is never restarted from saved state. A pump run is a bounded
-    event, not a level: if the pump is still running (a service restart in the
-    middle of a run), the run is left to finish and bounded by the safety cap;
-    if it is not (a power cut or reboot ended the run), a saved ``pump_on`` is
-    stale and is cleared, and the next scheduled watering comes from cron.
+    event, not a level: if the pump is still running (a run started by cron or
+    the API, or this service crashed mid-run; a clean stop turns it off in
+    ``graceful_shutdown``), the run is left to finish and bounded by the safety
+    cap; if it is not (a power cut, reboot or service restart ended the run), a
+    saved ``pump_on`` is stale and is cleared, and the next scheduled watering
+    comes from cron.
     """
     global light_state, pump_state, brightness, speed
     saved = state_lib.load_state()
