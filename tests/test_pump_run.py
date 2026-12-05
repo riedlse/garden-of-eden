@@ -41,5 +41,28 @@ class PumpRunTestCase(unittest.TestCase):
         self.assertEqual(mock_timer.call_args[0][0], config.MAX_PUMP_RUN_SECONDS)
 
 
+class PumpStartupCapTestCase(unittest.TestCase):
+    """A run left going by a previous API process gets a fresh auto-off at startup."""
+
+    @patch("app.sensors.pump.routes.threading.Timer")
+    @patch("app.sensors.pump.routes.pump_control.get_speed", return_value=100)
+    def test_running_pump_is_capped_at_startup(self, _speed, mock_timer):
+        create_app("default")
+        mock_timer.assert_called_once()
+        self.assertEqual(mock_timer.call_args[0][0], config.MAX_PUMP_RUN_SECONDS)
+
+    @patch("app.sensors.pump.routes.threading.Timer")
+    @patch("app.sensors.pump.routes.pump_control.get_speed", return_value=0)
+    def test_stopped_pump_arms_nothing(self, _speed, mock_timer):
+        create_app("default")
+        mock_timer.assert_not_called()
+
+    @patch("app.sensors.pump.routes.threading.Timer")
+    @patch("app.sensors.pump.routes.pump_control.get_speed", side_effect=OSError("no pwm"))
+    def test_unreadable_level_does_not_break_startup(self, _speed, mock_timer):
+        create_app("default")
+        mock_timer.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

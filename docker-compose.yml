@@ -1,11 +1,13 @@
 # Run the Garden of Eden REST API + MQTT service in containers.
 #
 # Prerequisites on the Pi host:
-#   - pigpiod running and listening on the network:  sudo pigpiod -p 8888
+#   - the kernel PWM overlays from bin/setup.sh in config.txt (dtoverlay=pwm
+#     and dtoverlay=pwm-gpio), and a reboot after adding them
 #   - (optional) a mosquitto broker; the bundled `broker` service provides one.
 #
-# GPIO drivers connect to the host's pigpiod via PIGPIO_HOST. On Linux,
-# host.docker.internal is mapped through extra_hosts below.
+# The light and pump are written through the host's /sys/class/pwm and the
+# button/distance sensor use /dev/gpiochip0, so both hardware services run
+# privileged. Not yet verified on a Pi.
 services:
   api:
     build: .
@@ -15,11 +17,7 @@ services:
       - "5000:5000"
     env_file:
       - .env
-    environment:
-      PIGPIO_HOST: host.docker.internal
-      PIGPIO_PORT: "8888"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    privileged: true
     restart: unless-stopped
 
   mqtt:
@@ -29,11 +27,8 @@ services:
     env_file:
       - .env
     environment:
-      PIGPIO_HOST: host.docker.internal
-      PIGPIO_PORT: "8888"
       MQTT_BROKER: broker
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    privileged: true
     depends_on:
       - broker
     restart: unless-stopped

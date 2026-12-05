@@ -1,6 +1,7 @@
 # Architecture & Design Decisions
 
-Covers the overall architecture (#26) and the pi-zero / pigpio rationale (#43).
+Covers the overall architecture (#26), the Pi Zero choice, and how the light and pump are
+driven (#43, superseded by kernel PWM).
 
 ## Big picture
 
@@ -10,7 +11,7 @@ Three control surfaces sit on top of **one driver layer**:
                     ┌──────────────────────────────┐
    Home Assistant ──┤ mqtt.py  (MQTT service)       │
                     ├──────────────────────────────┤
-   App / curl    ───┤ run.py + app/ (Flask REST)    ├── app/sensors/*  ── pigpiod / I2C ── hardware
+   App / curl    ───┤ run.py + app/ (Flask REST)    ├── app/sensors/*  ── kernel PWM / GPIO / I2C ── hardware
                     ├──────────────────────────────┤      (drivers)
    Cron / shell  ───┤ driver CLIs (python …/*.py)   │
                     └──────────────────────────────┘
@@ -18,22 +19,36 @@ Three control surfaces sit on top of **one driver layer**:
 
 - **Drivers** (`app/sensors/<name>/<name>.py`) own all hardware access. Behavior
   changes belong here, not in a single entry point.
-- **Shared helpers** live in `app/lib/`: `hardware.py` (one pigpio pin factory +
-  model detection), `logging_config.py`, `lib.py` (`check_sensor_guard`),
-  `water.py`, `grow.py`, `state.py`.
+- **Shared helpers** live in `app/lib/`: `pwm.py` (kernel PWM channels),
+  `hardware.py` (I2C probing + model detection), `logging_config.py`, `lib.py`
+  (`check_sensor_guard`), `water.py`, `grow.py`, `state.py`.
 - **REST** assembles per-sensor Flask blueprints in `app/__init__.py:create_app`.
 - **MQTT** (`mqtt.py`) publishes Home Assistant discovery + telemetry and handles
   commands and the physical button.
 
-## Why pigpio (not RPi.GPIO)
+## Why kernel PWM (and not pigpio)
 
-The grow light and pump are driven with **hardware-timed PWM**. RPi.GPIO's
-software PWM jitters and flickers the LED; `pigpio` uses DMA-based PWM that is
-stable at the light's 8 kHz and the pump's 50 Hz. pigpio runs as a daemon
-(`pigpiod`), which also enables the Docker story: containers set
-`PIGPIO_HOST`/`PIGPIO_PORT` and talk to the daemon on the host instead of needing
-privileged GPIO access. A **single shared `PiGPIOFactory`** (`app/lib/hardware.py`)
-is injected into every driver so there's one daemon connection per process.
+The grow light and pump need **steady PWM**: user-space software PWM jitters and
+flickers the LED. The code used the pigpio daemon for this until late 2026.
+pigpio has had no release since 2021, its daemon is not packaged for 64-bit Raspberry Pi OS
+Trixie, and does not support the Pi 5, so the outputs now go through the Linux
+kernel's PWM drivers (`app/lib/pwm.py`, sysfs `/sys/class/pwm`):
+
+- **Light, GPIO 18, 8 kHz:** the SoC's hardware PWM block (`dtoverlay=pwm,pin=18,func=2`).
+  It is the only hardware PWM channel on a pin the Gardyn board uses.
+- **Pump, GPIO 24, 50 Hz:** the kernel's `pwm-gpio` driver
+  (`dtoverlay=pwm-gpio,gpio=24`), which times the edges with kernel hrtimers.
+  GPIO 24 has no hardware PWM, and 50 Hz is an easy load for it.
+
+The kernel owns both waveforms, which keeps the property the daemon gave us and
+then some: every process (API, MQTT service, cron CLIs) can read and change the
+same output, a reading is what the pin is really doing, and an output keeps its
+level when a process exits or restarts. No daemon is needed.
+
+The button and the ultrasonic distance sensor use gpiozero's default pin
+factory, `lgpio`, over the GPIO character device. A line there belongs to one
+process at a time, so the distance driver claims trigger/echo only for the
+length of a measurement; the API and the MQTT service both read the tank.
 
 ## Why a Pi Zero 2
 
@@ -52,7 +67,6 @@ quad-core) — see [pizero2-upgrade.md](pizero2-upgrade.md).
 - The light schedule is **level-based at startup**, not just edge-based: cron
   only fires at the on/off times, so after a power cut `mqtt.py` re-derives what
   the light should be doing *now* (`schedule.desired_light_state`) once it starts
-  and the clock is NTP-synced, and applies it. `Light` also preserves a duty that
-  pigpiod is already running when it is constructed, so a plain service restart
-  no longer switches the grow light off. `bin/schedule-reconcile.sh` does the
+  and the clock is NTP-synced, and applies it. Constructing `Light` never changes the kernel's PWM, so a plain
+  service restart does not switch the grow light off. `bin/schedule-reconcile.sh` does the
   same from a shell.

@@ -5,7 +5,6 @@ from flask import Blueprint, jsonify, request
 
 import config
 from app.lib import state as state_lib
-from app.lib.hardware import get_pin_factory
 from app.lib.lib import check_sensor_guard, parse_level
 
 from .pump import Pump as PumpControl
@@ -19,7 +18,6 @@ try:
     pump_control = PumpControl(
         pin=config.PUMP_PIN,
         frequency=config.PUMP_FREQUENCY,
-        pin_factory=get_pin_factory(),
     )
 except Exception as exc:
     logger.error("Failed to initialize Pump: %s", exc)
@@ -58,6 +56,30 @@ def _cancel_auto_off():
         if _run_timer is not None:
             _run_timer.cancel()
             _run_timer = None
+
+
+def arm_auto_off_if_running():
+    """Bound a pump run this process did not start, by arming the auto-off.
+
+    The kernel keeps the pump PWM running when a process exits, so a run the
+    API started survives a ``garden-api`` restart or crash while its auto-off
+    timer, which lived in the old process, does not. ``create_app`` calls this
+    at startup. It is deliberately not run at import: ``mqtt.py`` imports this
+    module for the driver and bounds the pump with its own safety cap.
+    """
+    if pump_control is None:
+        return
+    try:
+        running = pump_control.get_speed() > 0
+    except Exception as exc:
+        logger.warning("Could not read the pump level at startup: %s", exc)
+        return
+    if running:
+        logger.warning(
+            "Pump already running at startup; it will be stopped within %s s",
+            config.MAX_PUMP_RUN_SECONDS,
+        )
+        _arm_auto_off(config.MAX_PUMP_RUN_SECONDS)
 
 
 @pump_blueprint.route("/on", methods=["POST"])

@@ -2,80 +2,40 @@ import argparse
 import logging
 import time
 
-import pigpio
-from gpiozero import PWMLED
-from gpiozero.pins.pigpio import PiGPIOFactory
-
 import config
-
-
-class GPIOController:
-    def __init__(self, pin, pin_factory=None):
-        self.pin = pin
-        self.factory = pin_factory
-        if config.PIGPIO_HOST:
-            self.pi = pigpio.pi(config.PIGPIO_HOST, config.PIGPIO_PORT)
-        else:
-            self.pi = pigpio.pi()
-
-        if not self.pi.connected:
-            raise RuntimeError(
-                "Failed to connect to pigpiod daemon. Ensure it's running and accessible."
-            )
-
-    def set_frequency(self, frequency):
-        if self.pi:
-            self.pi.set_PWM_frequency(self.pin, frequency)
-        else:
-            raise RuntimeError("pigpio.pi client is not initialized.")
+from app.lib import pwm as pwm_lib
 
 
 class Light:
-    def __init__(self, pin=config.LIGHT_PIN, frequency=config.LIGHT_FREQUENCY, pin_factory=None):
-        # pigpiod is running on port 8888
-        # Note: for docker: PiGPIOFactory(host='pigpiod', port=8888)
-        self.pin = pin
-        self.pin_factory = pin_factory if pin_factory else PiGPIOFactory()
-        # Look at the pin *before* gpiozero takes it over: starting PWM through
-        # gpiozero writes the pin low and sets duty 0, which is why every service
-        # (re)start used to switch the grow light off. Remember the duty pigpiod
-        # is already running and put it back once PWM is set up.
-        self.gpio = GPIOController(pin, pin_factory)
-        previous = self._running_duty()
-        self.led = PWMLED(self.pin, pin_factory=self.pin_factory)
-        self.set_frequency(frequency)
-        if previous:
-            logging.info("Preserving light duty_cycle of %.0f%% across restart", previous * 100)
-            self.led.value = previous
+    """The grow light, on the kernel's hardware PWM channel (see ``app/lib/pwm.py``).
 
-    def _running_duty(self):
-        """Duty (0..1) the pin is already running via pigpiod, or ``None``."""
-        try:
-            duty = self.gpio.pi.get_PWM_dutycycle(self.pin)
-            span = self.gpio.pi.get_PWM_range(self.pin)
-        except Exception:
-            return None  # pigpio raises when the pin is not running PWM
-        if not isinstance(duty, (int, float)) or not isinstance(span, (int, float)) or span <= 0:
-            return None
-        return max(0.0, min(1.0, duty / span))
+    The kernel owns the waveform, so constructing a ``Light`` never changes
+    what the light is doing, every process sees the real level, and the light
+    keeps its level when a process exits or restarts.
+    """
+
+    def __init__(self, pin=config.LIGHT_PIN, frequency=config.LIGHT_FREQUENCY, pwm=None):
+        self.pin = pin  # informational: the pin is chosen by the overlay in config.txt
+        self.pwm = pwm if pwm is not None else pwm_lib.output("light")
+        self.set_frequency(frequency)
 
     def on(self):
         """
         Turn on lights.
         """
-        if self.led.value > 0:
+        if self.pwm.fraction() > 0:
             logging.info("Light already on, skipping")
             return
 
         logging.info("Turning light on")
-        self.led.value = 1
+        self.pwm.set_fraction(1)
 
     def off(self):
         """
         Turn off lights.
         """
         logging.info("Turning light off")
-        self.led.value = 0
+        self.pwm.set_fraction(0)
 
     def set_brightness(self, brightness_percentage):
         """
@@ -97,7 +57,7 @@ class Light:
 
     def set_frequency(self, frequency):
         logging.info(f"Setting light frequency to {frequency}")
-        self.gpio.set_frequency(frequency)
+        self.pwm.set_frequency(frequency)
 
     def set_duty_cycle(self, duty_cycle_percentage):
         """
@@ -107,10 +67,8 @@ class Light:
         - duty_cycle_percentage (int): A value between 0 (off) and 100 (full brightness).
         """
         if 0 <= duty_cycle_percentage <= 100:
-            # gpiozero's PWMLED uses a 0-1 scale for duty cycle
-            duty = duty_cycle_percentage / 100.0
             logging.info(f"Setting light duty_cycle to {duty_cycle_percentage}%")
-            self.led.value = duty
+            self.pwm.set_fraction(duty_cycle_percentage / 100.0)
         else:
             raise ValueError("Speed must be between 0 and 100")
 
@@ -121,12 +79,12 @@ class Light:
         Returns:
         - float: The current duty cycle percentage.
         """
-        duty_cycle = self.led.value * 100
+        duty_cycle = round(self.pwm.fraction() * 100, 2)
         logging.info(f"Light duty_cycle is {duty_cycle}%")
         return duty_cycle
 
     def close(self):
-        self.led.close()
+        """Nothing to release: the kernel keeps driving the light at its current level."""
 
 
 def ramp_to(light, target, minutes):

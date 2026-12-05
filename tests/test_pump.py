@@ -1,43 +1,39 @@
-import os
-import sys
 import unittest
-from unittest.mock import Mock, patch
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app.sensors.pump.pump import Pump
+from tests.test_light import _FakePWM
 
 
-class TestPump(unittest.TestCase):
+class TestPump(_FakePWM):
+    chip = "pwmchip1"  # the pwm-gpio channel
 
-    @patch("app.sensors.pump.pump.PWMLED")
-    @patch("app.sensors.pump.pump.PiGPIOFactory")
-    @patch("app.sensors.pump.pump.pigpio.pi")
-    def setUp(self, MockPi, MockFactory, MockPWMLED):
-        self.mock_pwm_pump = MockPWMLED()
-        self.mock_pwm_pump.value = Mock()  # Set an initial value as a new Mock
-        self.mock_pi = MockPi()
-        self.pump = Pump(24)
+    def setUp(self):
+        super().setUp()
+        self.pump = Pump(24, frequency=50, pwm=self.channel())
+
+    def test_starts_at_configured_frequency(self):
+        self.assertEqual(self.pump.pwm.frequency, 50)
 
     def test_on(self):
         self.pump.on()
-        self.assertEqual(self.mock_pwm_pump.value, 1)
+        self.assertEqual(self.pump.get_speed(), 100)
 
     def test_off(self):
+        self.pump.on()
         self.pump.off()
-        self.assertEqual(self.mock_pwm_pump.value, 0)
+        self.assertEqual(self.pump.get_speed(), 0)
 
     def test_set_speed(self):
         self.pump.set_speed(50)
-        self.assertEqual(self.mock_pwm_pump.value, 0.5)
+        self.assertEqual(self.channel().fraction(), 0.5)
 
     def test_set_frequency(self):
-        freq = 1000
-        self.pump.set_frequency(freq)
-        self.mock_pi.set_PWM_frequency.assert_called_with(24, freq)
+        self.pump.set_frequency(1000)
+        self.assertEqual(self.pump.pwm.frequency, 1000)
 
     def test_set_duty_cycle_valid(self):
         self.pump.set_duty_cycle(30)
-        self.assertEqual(self.mock_pwm_pump.value, 0.3)
+        self.assertEqual(self.pump.get_duty_cycle(), 30.0)
 
     def test_set_duty_cycle_invalid_low(self):
         with self.assertRaises(ValueError):
@@ -47,15 +43,9 @@ class TestPump(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pump.set_duty_cycle(101)
 
-    def test_get_duty_cycle(self):
-        self.mock_pwm_pump.value = 0.7
-        result = self.pump.get_duty_cycle()
-        self.assertEqual(result, 70.0)
-
-    def test_close(self):
-        self.pump.close()
-        self.mock_pwm_pump.close.assert_called_once()
-        self.mock_pi.stop.assert_called_once()
+    def test_construction_keeps_a_running_pump_running(self):
+        self.preset(period=20000000, duty=10000000)
+        self.assertEqual(Pump(24, frequency=50, pwm=self.channel()).get_speed(), 50)
 
 
 if __name__ == "__main__":

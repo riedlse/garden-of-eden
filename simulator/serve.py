@@ -2,7 +2,7 @@
 
     python -m simulator.serve            # http://localhost:5000/
 
-No Raspberry Pi, pigpiod, or sensors required. Camera endpoints return a
+No Raspberry Pi or sensors required. Camera endpoints return a
 placeholder image so the UI renders end to end.
 """
 

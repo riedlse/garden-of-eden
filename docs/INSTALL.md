@@ -61,7 +61,9 @@ systemd units. Takes a few minutes (apt + pip).
 
 ## 4. Reboot
 
-I2C and new group membership need a reboot to take effect:
+I2C, the kernel PWM overlays for the light and pump, and the new group
+membership all need a reboot to take effect. Until then the light and pump
+routes answer 400 and the installer's smoke test reports errors:
 
 ```bash
 sudo reboot
@@ -70,7 +72,8 @@ sudo reboot
 ## 5. Verify
 
 ```bash
-sudo systemctl status pigpiod mqtt.service garden-api.service   # all active
+sudo systemctl status mqtt.service garden-api.service           # both active
+ls /sys/class/pwm                                               # pwmchip0 and pwmchip1 (light, pump)
 sudo i2cdetect -y 1                                             # expect 0x40,0x48, and 0x38 or 0x5c
 curl localhost:5000/health                                      # {"status":"ok"}
 curl localhost:5000/system                                      # model/version
@@ -132,4 +135,4 @@ so it never discards local changes. Disable it with
 - Raspberry Pi OS Bookworm keeps boot config at `/boot/firmware/config.txt`;
   setup detects this automatically — don't hand-edit the wrong path.
 - If a service is failing, check `journalctl -u <svc>` before changing anything;
-  most issues are a missing `.env` value or pigpiod not running.
+  most issues are a missing `.env` value or the PWM overlays not loaded (no reboot yet).

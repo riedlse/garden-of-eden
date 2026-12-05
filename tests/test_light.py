@@ -1,83 +1,85 @@
 import os
-import sys
+import shutil
+import tempfile
 import unittest
-from unittest.mock import patch
 
-# Add the root directory to the Python path
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app.lib import pwm
 from app.sensors.light.light import Light
 
 
-class TestLight(unittest.TestCase):
-    @patch("app.sensors.light.light.PWMLED")
-    @patch("app.sensors.light.light.PiGPIOFactory")
-    @patch("app.sensors.light.light.pigpio.pi")
-    def setUp(self, MockPi, MockFactory, MockPWMLED):
-        self.mock_led = MockPWMLED.return_value
-        self.mock_led.value = 0
-        self.mock_pi = MockPi.return_value
-        self.light = Light(18)
+class _FakePWM(unittest.TestCase):
+    chip = "pwmchip0"
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="light-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        pwm.create_fake_tree(self.root)
+
+    def channel(self):
+        return pwm.SysfsPWM(self.chip, 0, root=self.root)
+
+    def preset(self, period, duty, enable=1):
+        base = os.path.join(self.root, self.chip, "pwm0")
+        for name, value in (("period", period), ("duty_cycle", duty), ("enable", enable)):
+            with open(os.path.join(base, name), "w") as f:
+                f.write(str(value))
+
+
+class TestLight(_FakePWM):
+    def setUp(self):
+        super().setUp()
+        self.light = Light(18, frequency=8000, pwm=self.channel())
+
+    def test_starts_at_configured_frequency(self):
+        self.assertEqual(self.light.pwm.frequency, 8000)
 
     def test_turn_on_from_0(self):
-        self.mock_led.value = 0
         self.light.on()
-        self.assertEqual(self.mock_led.value, 1)
-        self.assertLogs("Turning light on")
+        self.assertEqual(self.light.get_duty_cycle(), 100)
 
-    def test_turn_on_from_nonzero(self):
-        self.mock_led.value = 0.5
+    def test_turn_on_from_nonzero_keeps_level(self):
+        self.light.set_brightness(50)
         self.light.on()
-        self.assertEqual(self.mock_led.value, 0.5)
-        self.assertLogs("Light already on, skipping")
+        self.assertEqual(self.light.get_duty_cycle(), 50)
 
     def test_off(self):
-        self.mock_led.value = 1
+        self.light.on()
         self.light.off()
-        self.assertEqual(self.mock_led.value, 0)
-        self.assertLogs("Turning light off")
+        self.assertEqual(self.light.get_duty_cycle(), 0)
 
     def test_set_brightness_valid(self):
-        valid_brightness = 70
-        self.light.set_brightness(valid_brightness)
-        self.assertEqual(self.mock_led.value * 100, valid_brightness)
+        self.light.set_brightness(70)
+        self.assertEqual(self.light.get_brightness(), 70)
 
     def test_set_brightness_invalid(self):
         with self.assertRaises(ValueError):
             self.light.set_brightness(110)
 
-    def test_set_frequency(self):
-        freq = 10000  # 10kHz
-        self.light.set_frequency(freq)
-        self.mock_pi.set_PWM_frequency.assert_called_with(18, freq)
+    def test_set_frequency_keeps_brightness(self):
+        self.light.set_brightness(40)
+        self.light.set_frequency(10000)
+        self.assertEqual(self.light.pwm.frequency, 10000)
+        self.assertEqual(self.light.get_brightness(), 40)
 
-    def test_close(self):
+    def test_close_leaves_the_light_on(self):
+        self.light.set_brightness(60)
         self.light.close()
-        self.mock_led.close.assert_called_once()
+        self.assertEqual(self.channel().fraction(), 0.6)
 
 
-class TestLightPreservesRunningDuty(unittest.TestCase):
-    """Constructing Light must not switch off a light pigpiod is already driving."""
+class TestLightSharedAcrossProcesses(_FakePWM):
+    """The kernel owns the PWM, so a new Light (another process, a restart)
+    must see and keep the level that is already running."""
 
-    @patch("app.sensors.light.light.PWMLED")
-    @patch("app.sensors.light.light.PiGPIOFactory")
-    @patch("app.sensors.light.light.pigpio.pi")
-    def test_restores_duty_already_running(self, MockPi, MockFactory, MockPWMLED):
-        MockPi.return_value.get_PWM_dutycycle.return_value = 6000
-        MockPi.return_value.get_PWM_range.return_value = 10000
-        led = MockPWMLED.return_value
-        led.value = 0  # what gpiozero leaves behind when it starts PWM
-        Light(18)
-        self.assertEqual(led.value, 0.6)
+    def test_construction_keeps_running_level(self):
+        self.preset(period=125000, duty=75000)
+        light = Light(18, frequency=8000, pwm=self.channel())
+        self.assertEqual(light.get_brightness(), 60)
 
-    @patch("app.sensors.light.light.PWMLED")
-    @patch("app.sensors.light.light.PiGPIOFactory")
-    @patch("app.sensors.light.light.pigpio.pi")
-    def test_leaves_pin_alone_when_not_running_pwm(self, MockPi, MockFactory, MockPWMLED):
-        MockPi.return_value.get_PWM_dutycycle.side_effect = Exception("GPIO is not in use for PWM")
-        led = MockPWMLED.return_value
-        led.value = 0
-        Light(18)
-        self.assertEqual(led.value, 0)
+    def test_level_set_elsewhere_is_visible(self):
+        light = Light(18, frequency=8000, pwm=self.channel())
+        Light(18, frequency=8000, pwm=self.channel()).set_brightness(30)
+        self.assertEqual(light.get_brightness(), 30)
 
 
 if __name__ == "__main__":

@@ -207,3 +207,100 @@ class ReconcileScheduleTestCase(unittest.TestCase):
         self.assertIsNone(self.mqtt.reconcile_schedule(self.client, now=noon, wait_for_clock=False))
         self.assertEqual(self.mqtt.light.get_brightness(), 40)
         self.assertEqual(self.client.published, [])
+
+
+class _ActuatorTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import config
+        import mqtt
+
+        cls.mqtt = mqtt
+        cls.config = config
+        cls.base = mqtt.BASE_TOPIC
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.saved_state_file = self.config.STATE_FILE
+        self.config.STATE_FILE = os.path.join(self.tmp, "state.json")
+        self.addCleanup(setattr, self.config, "STATE_FILE", self.saved_state_file)
+        self.client = FakeClient()
+        self.had_client = hasattr(self.mqtt, "client")
+        self.old_client = getattr(self.mqtt, "client", None)
+        self.mqtt.client = self.client  # the button callbacks publish via the module global
+        self.addCleanup(self._restore_client)
+        self.mqtt.light.off()
+        self.mqtt.pump.off()
+        self.addCleanup(self.mqtt._cancel_pump_safety)
+        self.addCleanup(self.mqtt.pump.off)
+
+    def _restore_client(self):
+        if self.had_client:
+            self.mqtt.client = self.old_client
+        else:
+            del self.mqtt.client
+
+    def published_for(self, suffix):
+        topic = f"{self.base}/{suffix}"
+        return [p for t, p in self.client.published if t == topic]
+
+
+class ButtonToggleTestCase(_ActuatorTestCase):
+    """A press flips what the light/pump is really doing, not a cached guess."""
+
+    def test_press_turns_off_a_light_cron_turned_on(self):
+        self.mqtt.light_state = False  # the button never saw cron's change
+        self.mqtt.light.set_duty_cycle(60)  # cron: light 60
+        self.mqtt.toggle_light()
+        self.assertEqual(self.mqtt.light.get_duty_cycle(), 0)
+        self.assertEqual(self.published_for("light/state"), ["OFF"])
+
+    def test_press_turns_on_a_light_turned_off_elsewhere(self):
+        self.mqtt.light_state = True  # stale: HA or the API turned it off
+        self.mqtt.brightness = 40
+        self.mqtt.toggle_light()
+        self.assertEqual(self.mqtt.light.get_duty_cycle(), 40)
+        self.assertEqual(self.published_for("light/state"), ["ON"])
+
+    def test_press_stops_a_pump_started_elsewhere(self):
+        self.mqtt.pump_state = False
+        self.mqtt.pump.set_speed(50)  # cron watering run
+        self.mqtt.toggle_pump()
+        self.assertEqual(self.mqtt.pump.get_speed(), 0)
+        self.assertEqual(self.published_for("pump/state"), ["OFF"])
+
+    def test_unreadable_level_falls_back_to_last_known_state(self):
+        from unittest.mock import patch
+
+        self.mqtt.light_state = True
+        with patch.object(self.mqtt.light, "get_duty_cycle", side_effect=OSError("sysfs gone")):
+            self.mqtt.toggle_light()
+        self.assertFalse(self.mqtt.light_state)
+
+
+class RestoreActuatorStateTestCase(_ActuatorTestCase):
+    def test_power_cut_mid_run_does_not_restart_the_pump(self):
+        self.mqtt.state_lib.save_state(pump_on=True, speed=80)  # recorded before the power cut
+        self.mqtt.restore_actuator_state(self.client)  # after reboot the pump is off
+        self.assertEqual(self.mqtt.pump.get_speed(), 0)
+        self.assertFalse(self.mqtt.pump_state)
+        self.assertFalse(self.mqtt.state_lib.load_state()["pump_on"])
+        self.assertEqual(self.published_for("pump/state"), ["OFF"])
+
+    def test_restart_mid_run_leaves_the_run_going_with_the_cap_armed(self):
+        self.mqtt.pump.set_speed(50)  # still running: a service restart, not a power cut
+        self.mqtt.restore_actuator_state(self.client)
+        self.assertEqual(self.mqtt.pump.get_speed(), 50)
+        self.assertTrue(self.mqtt.pump_state)
+        self.assertIsNotNone(self.mqtt._pump_off_timer)
+        self.assertEqual(self.published_for("pump/state"), ["ON"])
+
+    def test_idle_pump_stays_off(self):
+        self.mqtt.restore_actuator_state(self.client)
+        self.assertEqual(self.mqtt.pump.get_speed(), 0)
+        self.assertEqual(self.published_for("pump/state"), ["OFF"])
+
+    def test_light_is_still_restored(self):
+        self.mqtt.state_lib.save_state(light_on=True, brightness=70)
+        self.mqtt.restore_actuator_state(self.client)
+        self.assertEqual(self.mqtt.light.get_duty_cycle(), 70)
