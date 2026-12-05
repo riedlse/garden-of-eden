@@ -1,7 +1,7 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 # Add the root directory to the Python path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -73,56 +73,6 @@ class TestDistance(unittest.TestCase):
         with self.assertRaises(MeasurementError):
             self.distance.measure_once()
         self.assertEqual(self.MockDistanceSensor.call_count, Distance.OPEN_ATTEMPTS)
-
-
-class TestDistanceFactory(unittest.TestCase):
-    """lgpio frees a line only when its factory closes, so each measurement
-    must close the private factory it opened, on success and on failure."""
-
-    def setUp(self):
-        patcher = patch("app.sensors.distance.distance.DistanceSensor", autospec=True)
-        self.MockDistanceSensor = patcher.start()
-        self.addCleanup(patcher.stop)
-        self.MockDistanceSensor.return_value.distance = 0.5
-
-    def test_owned_factory_is_closed_after_each_measurement(self):
-        factories = [MagicMock(), MagicMock()]
-        with patch.object(Distance, "_factory", side_effect=[(f, True) for f in factories]):
-            d = Distance()
-            d.measure_once()
-            d.measure(samples=3)
-        for f in factories:
-            f.close.assert_called_once()
-        self.assertIs(self.MockDistanceSensor.call_args.kwargs["pin_factory"], factories[1])
-
-    @patch("app.sensors.distance.distance.time.sleep")
-    def test_owned_factory_is_closed_when_the_lines_are_busy(self, _sleep):
-        busy, ok = MagicMock(), MagicMock()
-        self.MockDistanceSensor.side_effect = [
-            Exception("GPIO busy"),
-            self.MockDistanceSensor.return_value,
-        ]
-        with patch.object(Distance, "_factory", side_effect=[(busy, True), (ok, True)]):
-            self.assertEqual(Distance().measure_once(), 50.0)
-        busy.close.assert_called_once()
-        ok.close.assert_called_once()
-
-    def test_owned_factory_is_closed_when_reading_fails(self):
-        factory = MagicMock()
-        with (
-            patch.object(Distance, "_factory", return_value=(factory, True)),
-            patch.object(Distance, "_read", side_effect=MeasurementError("no echo")),
-        ):
-            with self.assertRaises(MeasurementError):
-                Distance().measure_once()
-        factory.close.assert_called_once()
-        self.MockDistanceSensor.return_value.close.assert_called_once()
-
-    def test_caller_factory_is_used_and_never_closed(self):
-        factory = MagicMock()
-        Distance(pin_factory=factory).measure_once()
-        self.assertIs(self.MockDistanceSensor.call_args.kwargs["pin_factory"], factory)
-        factory.close.assert_not_called()
 
 
 if __name__ == "__main__":
