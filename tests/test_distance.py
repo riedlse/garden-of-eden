@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -73,6 +74,34 @@ class TestDistance(unittest.TestCase):
         with self.assertRaises(MeasurementError):
             self.distance.measure_once()
         self.assertEqual(self.MockDistanceSensor.call_count, Distance.OPEN_ATTEMPTS)
+
+    def test_concurrent_measurements_never_overlap(self):
+        # mqtt.py measures from several threads; two open sensors on the same
+        # pins in one process fail, so measurements must take turns.
+        import threading
+
+        state = {"open": 0, "max": 0}
+        guard = threading.Lock()
+
+        def opened(*args, **kwargs):
+            with guard:
+                state["open"] += 1
+                state["max"] = max(state["max"], state["open"])
+            time.sleep(0.02)
+            return self.mock_sensor
+
+        def closed():
+            with guard:
+                state["open"] -= 1
+
+        self.MockDistanceSensor.side_effect = opened
+        self.mock_sensor.close.side_effect = closed
+        threads = [threading.Thread(target=self.distance.measure_once) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(state["max"], 1)
 
 
 if __name__ == "__main__":

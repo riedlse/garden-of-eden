@@ -1,5 +1,6 @@
 # distance.py
 
+import threading
 import time
 
 from gpiozero import DistanceSensor
@@ -27,6 +28,11 @@ class Distance:
     as inputs until the process exits), so only the MQTT service measures; the
     REST API serves the reading it saves. A CLI run while ``mqtt.service`` is up
     fails to open the lines after the retries.
+
+    Measurements on one instance are serialized: the MQTT service measures from
+    several threads (the periodic check, ``on_connect``, command handlers), and
+    a second ``DistanceSensor`` on the same pins in the same process fails with
+    "pin GPIO19 is already in use".
     """
 
     OPEN_ATTEMPTS = 5
@@ -39,6 +45,7 @@ class Distance:
                 gpiozero's own choice (lgpio on Raspberry Pi OS).
         """
         self.pin_factory = pin_factory
+        self._lock = threading.Lock()
 
     def _open(self):
         last_error = None
@@ -72,11 +79,12 @@ class Distance:
         Raises:
             MeasurementError: If the sensor cannot be opened or read.
         """
-        sensor = self._open()
-        try:
-            return self._read(sensor)
-        finally:
-            sensor.close()
+        with self._lock:
+            sensor = self._open()
+            try:
+                return self._read(sensor)
+            finally:
+                sensor.close()
 
     def measure(self, samples=10):
         """
@@ -88,16 +96,17 @@ class Distance:
         Raises:
             MeasurementError: If no successful measurements are obtained.
         """
-        sensor = self._open()
         measurements = []
-        try:
-            for _ in range(samples):
-                try:
-                    measurements.append(self._read(sensor))
-                except MeasurementError:
-                    pass  # Handle individual measurement errors gracefully
-        finally:
-            sensor.close()
+        with self._lock:
+            sensor = self._open()
+            try:
+                for _ in range(samples):
+                    try:
+                        measurements.append(self._read(sensor))
+                    except MeasurementError:
+                        pass  # Handle individual measurement errors gracefully
+            finally:
+                sensor.close()
         if not measurements:
             raise MeasurementError("No successful measurements")
         median_value = self.median(measurements)
